@@ -276,8 +276,58 @@ export default function StudentPage() {
         }
 
         if (!active || controller.signal.aborted) return;
+
+        // /stats intentionally counts only finished lessons. The history endpoint
+        // also contains confirmed marks for lessons that are still in progress.
+        // Include those marks so the student dashboard agrees with attendance history.
+        let dashboardStats: AttendanceStats = data;
+        try {
+          const historyResponse = await fetch(`${API_URL}/api/attendance/history`, {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+            signal: controller.signal,
+          });
+
+          if (historyResponse.ok) {
+            const historyData: unknown = await historyResponse.json();
+            if (
+              typeof historyData === "object" &&
+              historyData !== null &&
+              Array.isArray((historyData as { attendances?: unknown }).attendances)
+            ) {
+              const attendances = (historyData as {
+                attendances: Array<{
+                  status?: string;
+                  lesson?: { finishedAt?: string | null };
+                }>;
+              }).attendances;
+              const confirmedAttendances = attendances.filter(
+                (attendance) =>
+                  attendance.status === "PRESENT" || attendance.status === "LATE"
+              );
+              const activeConfirmedAttendances = confirmedAttendances.filter(
+                (attendance) => attendance.lesson?.finishedAt == null
+              ).length;
+              const attendedLessons = confirmedAttendances.length;
+              const totalTrackedLessons =
+                data.totalLessons + activeConfirmedAttendances;
+
+              dashboardStats = {
+                ...data,
+                attendedLessons,
+                attendancePercentage: totalTrackedLessons > 0
+                  ? Number(((attendedLessons / totalTrackedLessons) * 100).toFixed(2))
+                  : 0,
+              };
+            }
+          }
+        } catch {
+          // Keep the stats endpoint result if history cannot be refreshed.
+        }
+
+        if (!active || controller.signal.aborted) return;
         hasLoadedStats = true;
-        setStats(data);
+        setStats(dashboardStats);
         setError("");
         setStatsRefreshError("");
       } catch (cause) {
