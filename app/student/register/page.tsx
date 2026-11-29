@@ -12,6 +12,18 @@ type Group = {
 const fieldClass =
   "h-10 w-full rounded-[6px] border border-[#D8D2DD] bg-[#FCFBFD] px-3 text-sm outline-none transition placeholder:text-[#99939E] focus:border-[#A77BD1] focus:ring-2 focus:ring-[#E2CFF7] disabled:opacity-60";
 
+function getRegistrationRequestError(error: unknown, fallback: string) {
+  if (error instanceof DOMException && error.name === "TimeoutError") {
+    return "Сервер не ответил вовремя. Проверь подключение и попробуй ещё раз.";
+  }
+
+  if (error instanceof TypeError) {
+    return "Не удалось связаться с сервером. Проверь подключение и попробуй ещё раз.";
+  }
+
+  return error instanceof Error ? error.message : fallback;
+}
+
 function Logo() {
   return (
     <div className="text-center text-sm font-bold leading-4">
@@ -210,7 +222,7 @@ export default function StudentRegisterPage() {
         setGroups(data.groups);
       } catch (cause) {
         setGroupsError(
-          cause instanceof Error ? cause.message : "Ошибка загрузки групп."
+          getRegistrationRequestError(cause, "Не удалось загрузить группы.")
         );
       } finally {
         setGroupsLoading(false);
@@ -262,9 +274,10 @@ export default function StudentRegisterPage() {
       setSuccess(true);
     } catch (cause) {
       setError(
-        cause instanceof Error
-          ? cause.message
-          : "Ошибка регистрации. Попробуйте ещё раз."
+        getRegistrationRequestError(
+          cause,
+          "Ошибка регистрации. Попробуйте ещё раз."
+        )
       );
     } finally {
       setLoading(false);
