@@ -181,7 +181,7 @@ export default function StudentAttendancePage() {
       setQrMessage(
         result.alreadyMarked
           ? "Отметка уже существует. Ожидает решения преподавателя."
-          : "Отметка отправлена. Ожидает решения преподавателя."
+          : "Отметка отправлена. Ожидает решения преподавателя"
       );
       await runLocationCheck(result.attendanceId);
     } catch (error: unknown) {
