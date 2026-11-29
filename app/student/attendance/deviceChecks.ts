@@ -57,15 +57,38 @@ async function authorizedPost(path: string, body?: unknown) {
     );
   }
 
-  const response = await fetch(`${API_URL}${path}`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    cache: "no-store",
-  });
+  let response: Response;
+
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      throw new ApiRequestError(
+        "Сервер не ответил вовремя. Проверь подключение и попробуй ещё раз.",
+        503,
+        "REQUEST_TIMEOUT"
+      );
+    }
+
+    if (error instanceof TypeError) {
+      throw new ApiRequestError(
+        "Не удалось связаться с сервером. Проверь подключение и попробуй ещё раз.",
+        503,
+        "NETWORK_ERROR"
+      );
+    }
+
+    throw error;
+  }
 
   const data = await response.json().catch(() => ({}));
 
