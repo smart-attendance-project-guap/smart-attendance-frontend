@@ -24,6 +24,44 @@ function getRegistrationRequestError(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
 
+function getRegistrationApiError(status: number, message: unknown) {
+  if (status === 409 && message === "User with this email already exists") {
+    return "Этот email уже зарегистрирован. Попробуйте войти.";
+  }
+
+  if (status === 400 && message === "Group not found") {
+    return "Выбранная группа не найдена. Выберите другую.";
+  }
+
+  if (status === 400 && message === "Invalid registration data") {
+    return "Проверьте введённые данные и заполните обязательные поля.";
+  }
+
+  if (status === 400 && message === "All fields are required") {
+    return "Заполните все обязательные поля.";
+  }
+
+  if (status === 400 && message === "Invalid email format") {
+    return "Введите корректный адрес электронной почты.";
+  }
+
+  if (status === 400 && message === "Invalid groupId") {
+    return "Выберите корректную учебную группу.";
+  }
+
+  if (status === 403 && message === "Public registration is allowed only for students") {
+    return "Через эту форму можно зарегистрировать только студента.";
+  }
+
+  if (status >= 500 && message === "Registration failed") {
+    return "Не удалось зарегистрироваться. Попробуйте позже.";
+  }
+
+  return typeof message === "string" && message.trim()
+    ? message
+    : "Не удалось зарегистрироваться. Попробуйте позже.";
+}
+
 function Logo() {
   return (
     <div className="text-center text-sm font-bold leading-4">
@@ -265,10 +303,34 @@ export default function StudentRegisterPage() {
         signal: AbortSignal.timeout(15000),
       });
 
-      const data = await response.json();
+      const data: unknown = await response.json().catch(() => ({}));
+      const message =
+        typeof data === "object" && data !== null && "message" in data
+          ? data.message
+          : undefined;
 
-      if (!response.ok) {
-        throw new Error(data.message || "Не удалось зарегистрироваться.");
+      if (response.status !== 201 || !response.ok) {
+        throw new Error(getRegistrationApiError(response.status, message));
+      }
+
+      const user =
+        typeof data === "object" && data !== null && "user" in data
+          ? data.user
+          : null;
+
+      if (
+        typeof user !== "object" ||
+        user === null ||
+        !("id" in user) ||
+        !("email" in user) ||
+        !("role" in user) ||
+        !("groupId" in user) ||
+        user.role !== "STUDENT" ||
+        typeof user.id !== "number" ||
+        typeof user.email !== "string" ||
+        typeof user.groupId !== "number"
+      ) {
+        throw new Error("Сервер не вернул данные созданного аккаунта. Попробуйте войти.");
       }
 
       setSuccess(true);
