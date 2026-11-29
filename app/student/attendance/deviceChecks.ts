@@ -293,8 +293,8 @@ function mapLocationApiError(error: unknown): LocationVerificationError {
 
   const known: Record<string, { message: string; retryable: boolean }> = {
     LOCATION_CAPTURE_TIME_OUTSIDE_WINDOW: {
-      message: "Координаты получены вне допустимого времени проверки.",
-      retryable: false,
+      message: "Координаты получены вне допустимого времени проверки. Повтори запрос, пока окно проверки ещё открыто.",
+      retryable: true,
     },
     LOCATION_WINDOW_EXPIRED: {
       message: "Время проверки геолокации истекло. Повторить её уже нельзя.",
