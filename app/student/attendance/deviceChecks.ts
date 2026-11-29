@@ -80,6 +80,30 @@ async function authorizedPost(path: string, body?: unknown) {
       );
     }
 
+    if (response.status === 409 && code === "ATTENDANCE_NOT_PENDING") {
+      throw new ApiRequestError(
+        "Эта отметка больше не ожидает подтверждения. Повторить проверку устройства нельзя.",
+        response.status,
+        code
+      );
+    }
+
+    if (response.status === 403 && code === "ACCESS_DENIED") {
+      throw new ApiRequestError(
+        "Проверка устройства недоступна для этой отметки или аккаунта.",
+        response.status,
+        code
+      );
+    }
+
+    if (response.status === 400 && code === "VERIFICATION_FAILED") {
+      throw new ApiRequestError(
+        "Системная проверка устройства не подтвердилась. Попробуй ещё раз.",
+        response.status,
+        code
+      );
+    }
+
     if (response.status === 410 || code === "CHALLENGE_EXPIRED_OR_USED") {
       throw new ApiRequestError(
         data?.message || "Срок проверки устройства истёк.",
