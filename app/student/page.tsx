@@ -301,14 +301,15 @@ export default function StudentPage() {
                   lesson?: { finishedAt?: string | null };
                 }>;
               }).attendances;
-              const confirmedAttendances = attendances.filter(
+              const activeConfirmedAttendances = attendances.filter(
                 (attendance) =>
-                  attendance.status === "PRESENT" || attendance.status === "LATE"
-              );
-              const activeConfirmedAttendances = confirmedAttendances.filter(
-                (attendance) => attendance.lesson?.finishedAt == null
+                  (attendance.status === "PRESENT" || attendance.status === "LATE") &&
+                  attendance.lesson?.finishedAt === null
               ).length;
-              const attendedLessons = confirmedAttendances.length;
+              // /stats already includes confirmed marks for finished lessons.
+              // Add only confirmed marks for lessons that are not finished yet.
+              const attendedLessons =
+                data.attendedLessons + activeConfirmedAttendances;
               const totalTrackedLessons =
                 data.totalLessons + activeConfirmedAttendances;
 
