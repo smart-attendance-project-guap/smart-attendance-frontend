@@ -38,14 +38,24 @@ export function isWebAuthnCancellation(error: unknown): boolean {
 export function canRetryAttendanceDeviceVerification(error: unknown): boolean {
   if (error instanceof ApiRequestError) {
     if (error.status === 401 || error.status === 403 || error.status === 410) return false;
-    if (error.status === 409 && error.code === "ATTENDANCE_NOT_PENDING") return false;
+    if (
+      error.status === 409 &&
+      (error.code === "ATTENDANCE_NOT_PENDING" ||
+        error.code === "NO_REGISTERED_CREDENTIAL")
+    ) return false;
   }
   return true;
 }
 
 async function authorizedPost(path: string, body?: unknown) {
   const token = getStudentToken();
-  if (!token) throw new Error("Сеанс истёк. Войди в аккаунт заново.");
+  if (!token) {
+    throw new ApiRequestError(
+      "Сеанс истёк. Войди в аккаунт заново.",
+      401,
+      "SESSION_EXPIRED"
+    );
+  }
 
   const response = await fetch(`${API_URL}${path}`, {
     method: "POST",
@@ -63,8 +73,10 @@ async function authorizedPost(path: string, body?: unknown) {
     const code = data?.code;
 
     if (response.status === 409 && code === "NO_REGISTERED_CREDENTIAL") {
-      throw new Error(
-        "На аккаунте ещё нет зарегистрированного ключа. Сначала зарегистрируй устройство."
+      throw new ApiRequestError(
+        "На аккаунте ещё нет зарегистрированного ключа. Сначала зарегистрируй устройство.",
+        response.status,
+        code
       );
     }
 
@@ -77,7 +89,11 @@ async function authorizedPost(path: string, body?: unknown) {
     }
 
     if (response.status === 401) {
-      throw new Error("Сеанс истёк. Войди в аккаунт заново.");
+      throw new ApiRequestError(
+        "Сеанс истёк. Войди в аккаунт заново.",
+        response.status,
+        "UNAUTHORIZED"
+      );
     }
 
     throw new ApiRequestError(
@@ -238,9 +254,16 @@ function getCurrentPosition(): Promise<GeolocationPosition> {
 
 function mapLocationApiError(error: unknown): LocationVerificationError {
   if (!(error instanceof ApiRequestError)) {
+    if (error instanceof TypeError) {
+      return new LocationVerificationError(
+        "Не удалось связаться с сервером. Проверь подключение и попробуй ещё раз.",
+        true
+      );
+    }
+
     return new LocationVerificationError(
-      "Не удалось связаться с сервером. Проверь подключение и попробуй ещё раз.",
-      true
+      error instanceof Error ? error.message : "Не удалось проверить геолокацию.",
+      false
     );
   }
 
@@ -288,7 +311,7 @@ function mapLocationApiError(error: unknown): LocationVerificationError {
 
   return new LocationVerificationError(
     error.message || "Сервер отклонил проверку геолокации.",
-    error.status !== 409
+    error.status < 400 || error.status >= 500
   );
 }
 
