@@ -171,7 +171,11 @@ export default function StudentAttendancePage() {
       const result = await markAttendanceByQr(value, expectedLessonId ?? undefined);
       setAttendanceId(result.attendanceId);
       setQrState("pending");
-      setQrMessage("Отметка отправлена. Ожидает решения преподавателя.");
+      setQrMessage(
+        result.alreadyMarked
+          ? "Отметка уже существует. Ожидает решения преподавателя."
+          : "Отметка отправлена. Ожидает решения преподавателя."
+      );
       await runLocationCheck(result.attendanceId);
     } catch (error: unknown) {
       const message =
