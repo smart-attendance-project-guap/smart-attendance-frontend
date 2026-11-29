@@ -217,6 +217,7 @@ export default function StudentPage() {
   const [suggestions, setSuggestions] = useState<LessonSuggestion[]>([]);
   const [suggestionsError, setSuggestionsError] = useState("");
   const [currentSchedule, setCurrentSchedule] = useState<CurrentScheduleLesson[]>([]);
+  const [currentScheduleLoading, setCurrentScheduleLoading] = useState(true);
   const [currentScheduleError, setCurrentScheduleError] = useState("");
   const [dismissedSuggestions, setDismissedSuggestions] = useState<number[]>(
     () => getDismissedSuggestions()
@@ -426,6 +427,8 @@ export default function StudentPage() {
             error instanceof Error ? error.message : "Ошибка загрузки текущего расписания."
           );
         }
+      } finally {
+        if (active) setCurrentScheduleLoading(false);
       }
     }
 
@@ -654,7 +657,7 @@ export default function StudentPage() {
           </p>
         )}
 
-        {(currentSchedule.length > 0 || currentScheduleError) && (
+        {(currentScheduleLoading || currentSchedule.length > 0 || currentScheduleError) && (
           <section aria-label="Текущее расписание" className="mb-4 rounded-xl border border-[#D8D2DD] bg-white p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -665,7 +668,9 @@ export default function StudentPage() {
                 Обновление каждые 60 секунд
               </span>
             </div>
-            {currentScheduleError ? (
+            {currentScheduleLoading ? (
+              <p role="status" className="mt-3 text-sm text-[#68636E]">Загружаем текущее расписание…</p>
+            ) : currentScheduleError ? (
               <p role="status" className="mt-3 text-sm text-[#A54D4D]">{currentScheduleError}</p>
             ) : currentSchedule.length === 0 ? (
               <p className="mt-3 text-sm text-[#68636E]">Сейчас нет занятий в ближайшем временном интервале.</p>
