@@ -9,9 +9,10 @@ import {
 
 type QrScannerProps = {
   onScan: (value: string) => void;
+  onRetry: () => void;
 };
 
-export default function QrScanner({ onScan }: QrScannerProps) {
+export default function QrScanner({ onScan, onRetry }: QrScannerProps) {
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const startedRef = useRef(false);
   const [error, setError] = useState("");
@@ -110,9 +111,18 @@ export default function QrScanner({ onScan }: QrScannerProps) {
       )}
 
       {error && (
-        <p role="alert" className="mt-3 text-sm text-rose-600">
-          {error}
-        </p>
+        <div className="mt-3 flex flex-col items-start gap-3">
+          <p role="alert" className="text-sm leading-5 text-rose-600">
+            {error}
+          </p>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="min-h-10 rounded-lg border border-[#D8D2DD] bg-white px-4 py-2 text-sm font-semibold text-[#51465A] transition hover:border-[#B58AD5] hover:text-[#8052AE]"
+          >
+            Повторить запуск камеры
+          </button>
+        </div>
       )}
     </div>
   );
