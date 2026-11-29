@@ -236,6 +236,7 @@ export default function StudentPage() {
       statsRequestInProgress = true;
       const controller = new AbortController();
       statsController = controller;
+      const timeout = window.setTimeout(() => controller.abort(), 15000);
 
       try {
         const response = await fetch(`${API_URL}/api/attendance/stats`, {
@@ -267,16 +268,23 @@ export default function StudentPage() {
         setError("");
         setStatsRefreshError("");
       } catch (cause) {
-        if (!active || controller.signal.aborted) return;
-        const message = cause instanceof Error
-          ? cause.message
-          : "Не удалось обновить статистику.";
+        if (!active) return;
+        const message = controller.signal.aborted
+          ? "Не удалось обновить статистику вовремя. Показываем последние загруженные данные."
+          : cause instanceof Error
+            ? cause.message
+            : "Не удалось обновить статистику.";
         if (!hasLoadedStats) {
           setError(message);
         } else {
-          setStatsRefreshError("Не удалось обновить статистику. Показываем последние загруженные данные.");
+          setStatsRefreshError(
+            controller.signal.aborted
+              ? message
+              : "Не удалось обновить статистику. Показываем последние загруженные данные."
+          );
         }
       } finally {
+        window.clearTimeout(timeout);
         if (statsController === controller) statsController = null;
         statsRequestInProgress = false;
         if (active) setLoading(false);
