@@ -325,12 +325,20 @@ export default function StudentRegisterPage() {
         !("email" in user) ||
         !("role" in user) ||
         !("groupId" in user) ||
+        !("firstName" in user) ||
+        !("lastName" in user) ||
         user.role !== "STUDENT" ||
         typeof user.id !== "number" ||
         typeof user.email !== "string" ||
-        typeof user.groupId !== "number"
+        typeof user.firstName !== "string" ||
+        typeof user.lastName !== "string" ||
+        typeof user.groupId !== "number" ||
+        !Number.isSafeInteger(user.id) ||
+        user.id <= 0 ||
+        !Number.isSafeInteger(user.groupId) ||
+        user.groupId <= 0
       ) {
-        throw new Error("Сервер не вернул данные созданного аккаунта. Попробуйте войти.");
+        throw new Error("Сервер не вернул корректные данные созданного аккаунта. Попробуйте войти.");
       }
 
       setSuccess(true);
