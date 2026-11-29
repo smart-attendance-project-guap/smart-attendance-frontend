@@ -220,6 +220,7 @@ export default function StudentPage() {
     let hasLoadedStats = false;
     let statsRequestInProgress = false;
     let statsController: AbortController | null = null;
+    const authController = new AbortController();
     let refreshTimer: number | null = null;
 
     async function loadStats() {
@@ -288,7 +289,7 @@ export default function StudentPage() {
 
     async function loadPage() {
       try {
-        const isAuthorized = await verifyStudent();
+        const isAuthorized = await verifyStudent(authController.signal);
         if (!active) return;
 
         if (!isAuthorized) {
@@ -344,6 +345,7 @@ export default function StudentPage() {
 
     return () => {
       active = false;
+      authController.abort();
       statsController?.abort();
       if (refreshTimer !== null) window.clearInterval(refreshTimer);
       window.removeEventListener("focus", loadStats);
