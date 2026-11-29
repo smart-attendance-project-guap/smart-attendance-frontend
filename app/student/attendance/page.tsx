@@ -94,6 +94,7 @@ export default function StudentAttendancePage() {
   const [qrMessage, setQrMessage] = useState("");
   const [qrScannerKey, setQrScannerKey] = useState(0);
   const [attendanceId, setAttendanceId] = useState<number | null>(null);
+  const attendanceIdRef = useRef<number | null>(null);
   const [deviceState, setDeviceState] = useState<"idle" | "loading" | "success" | "cancelled" | "error">("idle");
   const [deviceMessage, setDeviceMessage] = useState("Подтверждение устройства ещё не выполнено.");
   const [deviceRetryAllowed, setDeviceRetryAllowed] = useState(true);
@@ -157,18 +158,24 @@ export default function StudentAttendancePage() {
     if (scanRequestInProgress.current) return;
 
     scanRequestInProgress.current = true;
-    setAttendanceId(null);
-    setDeviceState("idle");
-    setDeviceMessage("Подтверждение устройства ещё не выполнено.");
-    setDeviceRetryAllowed(true);
-    setLocationState("idle");
-    setLocationRetryAllowed(true);
-    setLocationMessage("Местоположение ещё не запрашивалось.");
     setQrState("loading");
     setQrMessage("Проверяем QR-код и отправляем отметку…");
 
     try {
       const result = await markAttendanceByQr(value, expectedLessonId ?? undefined);
+
+      // Keep the current attendance UI intact if the scanned QR is invalid.
+      // Reset independent checks only after the backend confirms a different record.
+      if (attendanceIdRef.current !== result.attendanceId) {
+        setDeviceState("idle");
+        setDeviceMessage("Подтверждение устройства ещё не выполнено.");
+        setDeviceRetryAllowed(true);
+        setLocationState("idle");
+        setLocationRetryAllowed(true);
+        setLocationMessage("Местоположение ещё не запрашивалось.");
+      }
+
+      attendanceIdRef.current = result.attendanceId;
       setAttendanceId(result.attendanceId);
       setQrState("pending");
       setQrMessage(
