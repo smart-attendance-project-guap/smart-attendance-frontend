@@ -203,6 +203,7 @@ export default function StudentPage() {
   const [groupName, setGroupName] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [statsRefreshError, setStatsRefreshError] = useState("");
   const [suggestions, setSuggestions] = useState<LessonSuggestion[]>([]);
   const [suggestionsError, setSuggestionsError] = useState("");
   const [dismissedSuggestions, setDismissedSuggestions] = useState<number[]>(
@@ -214,56 +215,30 @@ export default function StudentPage() {
   const [availableLessonsError, setAvailableLessonsError] = useState("");
 
   useEffect(() => {
-    const controller = new AbortController();
+    let active = true;
+    let authorized = false;
+    let hasLoadedStats = false;
+    let statsRequestInProgress = false;
+    let statsController: AbortController | null = null;
+    let refreshTimer: number | null = null;
 
-    async function loadPage() {
+    async function loadStats() {
+      if (!active || !authorized || statsRequestInProgress) return;
+
+      const token = getStudentToken();
+      if (!token) {
+        clearStudentToken();
+        window.location.replace("/student/login");
+        return;
+      }
+
+      statsRequestInProgress = true;
+      const controller = new AbortController();
+      statsController = controller;
+
       try {
-        const authorized = await verifyStudent(controller.signal);
-
-        if (!authorized) {
-          clearStudentToken();
-          window.location.replace("/student/login");
-          return;
-        }
-
-        const currentUser = getStudentUser();
-        setUser(currentUser);
-
-        if (currentUser?.groupId) {
-          try {
-            const groupsResponse = await fetch(
-              `${API_URL}/api/registration/groups`,
-              {
-                cache: "no-store",
-                signal: controller.signal,
-              }
-            );
-
-            if (groupsResponse.ok) {
-              const groupsData = await groupsResponse.json();
-              const groups: Group[] = groupsData.groups || [];
-              const studentGroup = groups.find(
-                (group) => group.id === currentUser.groupId
-              );
-
-              setGroupName(studentGroup?.name || "");
-            }
-          } catch (cause) {
-            if (
-              cause instanceof DOMException &&
-              cause.name === "AbortError"
-            ) {
-              return;
-            }
-          }
-        }
-
-        const token = getStudentToken();
-
         const response = await fetch(`${API_URL}/api/attendance/stats`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+          headers: { Authorization: `Bearer ${token}` },
           cache: "no-store",
           signal: controller.signal,
         });
@@ -278,41 +253,102 @@ export default function StudentPage() {
 
         if (!response.ok) {
           if (data.message === "Student is not assigned to a group") {
-            throw new Error(
-              "Ваш аккаунт пока не привязан к учебной группе."
-            );
+            throw new Error("Ваш аккаунт пока не привязан к учебной группе.");
           }
-
           throw new Error(
-            data.message ||
-              "Не удалось загрузить статистику. Попробуйте позже."
+            data.message || "Не удалось загрузить статистику. Попробуйте позже."
           );
         }
 
+        if (!active || controller.signal.aborted) return;
+        hasLoadedStats = true;
         setStats(data);
+        setError("");
+        setStatsRefreshError("");
       } catch (cause) {
-        if (
-          cause instanceof DOMException &&
-          cause.name === "AbortError"
-        ) {
-          return;
+        if (!active || controller.signal.aborted) return;
+        const message = cause instanceof Error
+          ? cause.message
+          : "Не удалось обновить статистику.";
+        if (!hasLoadedStats) {
+          setError(message);
+        } else {
+          setStatsRefreshError("Не удалось обновить статистику. Показываем последние загруженные данные.");
         }
-
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : "Не удалось загрузить статистику."
-        );
       } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-        }
+        if (statsController === controller) statsController = null;
+        statsRequestInProgress = false;
+        if (active) setLoading(false);
       }
     }
 
-    loadPage();
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") void loadStats();
+    }
 
-    return () => controller.abort();
+    async function loadPage() {
+      try {
+        const isAuthorized = await verifyStudent();
+        if (!active) return;
+
+        if (!isAuthorized) {
+          clearStudentToken();
+          window.location.replace("/student/login");
+          return;
+        }
+
+        authorized = true;
+        const currentUser = getStudentUser();
+        setUser(currentUser);
+
+        if (currentUser?.groupId) {
+          try {
+            const groupsResponse = await fetch(
+              `${API_URL}/api/registration/groups`,
+              { cache: "no-store" }
+            );
+
+            if (groupsResponse.ok) {
+              const groupsData = await groupsResponse.json();
+              const groups: Group[] = groupsData.groups || [];
+              const studentGroup = groups.find(
+                (group) => group.id === currentUser.groupId
+              );
+              if (active) setGroupName(studentGroup?.name || "");
+            }
+          } catch {
+            // Название группы не блокирует загрузку статистики.
+          }
+        }
+
+        if (!active) return;
+        await loadStats();
+
+        refreshTimer = window.setInterval(() => {
+          if (document.visibilityState === "visible") void loadStats();
+        }, 15000);
+        window.addEventListener("focus", loadStats);
+        document.addEventListener("visibilitychange", onVisibilityChange);
+      } catch (cause) {
+        if (!active) return;
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : "Не удалось загрузить данные личного кабинета."
+        );
+        setLoading(false);
+      }
+    }
+
+    void loadPage();
+
+    return () => {
+      active = false;
+      statsController?.abort();
+      if (refreshTimer !== null) window.clearInterval(refreshTimer);
+      window.removeEventListener("focus", loadStats);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -611,6 +647,11 @@ export default function StudentPage() {
               <p className="text-[13px] text-[#68636E] sm:text-[14px]">
                 Ваша статистика за всё время
               </p>
+              {statsRefreshError && (
+                <p role="status" aria-live="polite" className="w-full text-[12px] text-[#98702D] sm:text-[13px]">
+                  {statsRefreshError}
+                </p>
+              )}
 
               {stats && !loading && !error && (
                 <p className="text-[12px] font-medium text-[#68636E] sm:text-[13px]">
