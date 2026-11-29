@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   API_URL,
@@ -164,6 +164,8 @@ export default function StudentHistoryPage() {
   const [groupName, setGroupName] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [refreshError, setRefreshError] = useState("");
+  const hasLoadedRef = useRef(false);
 
   const summary = {
     present: entries.filter(
@@ -336,16 +338,21 @@ export default function StudentHistoryPage() {
 
         if (!active || controller.signal.aborted) return;
         setEntries(combinedEntries);
+        hasLoadedRef.current = true;
         setError("");
+        setRefreshError("");
       } catch (cause) {
         if (!active) return;
-        setError(
-          controller.signal.aborted
-            ? "Не удалось загрузить историю вовремя. Повторим обновление автоматически."
-            : cause instanceof Error
-              ? cause.message
-              : "Не удалось загрузить историю посещаемости."
-        );
+        const message = controller.signal.aborted
+          ? "Не удалось обновить историю вовремя. Повторим обновление автоматически."
+          : cause instanceof Error
+            ? cause.message
+            : "Не удалось загрузить историю посещаемости.";
+        if (hasLoadedRef.current) {
+          setRefreshError(message);
+        } else {
+          setError(message);
+        }
       } finally {
         clearTimeout(timeout);
         current = null;
@@ -427,6 +434,12 @@ export default function StudentHistoryPage() {
             Занятия, отметки и результаты посещения.
           </p>
         </section>
+
+        {refreshError && !loading && (
+          <p role="status" aria-live="polite" className="mb-3 rounded-lg border border-[#E8D9B8] bg-[#FBF6EA] p-3 text-[12px] leading-5 text-[#98702D]">
+            {refreshError} Показываем последние успешно загруженные данные.
+          </p>
+        )}
 
         {/* Содержимое */}
         {loading ? (
