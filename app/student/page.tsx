@@ -39,6 +39,16 @@ type LessonSuggestion = {
   groups: Group[];
 };
 
+// id in /schedule/current is ScheduleEntry.id, not Lesson.id.
+type CurrentScheduleLesson = {
+  id: number;
+  discipline: string;
+  classroom: string;
+  teacherName: string;
+  startsAt: string;
+  endsAt: string;
+};
+
 type AvailableLesson = {
   id: number;
   discipline: string;
@@ -206,6 +216,8 @@ export default function StudentPage() {
   const [statsRefreshError, setStatsRefreshError] = useState("");
   const [suggestions, setSuggestions] = useState<LessonSuggestion[]>([]);
   const [suggestionsError, setSuggestionsError] = useState("");
+  const [currentSchedule, setCurrentSchedule] = useState<CurrentScheduleLesson[]>([]);
+  const [currentScheduleError, setCurrentScheduleError] = useState("");
   const [dismissedSuggestions, setDismissedSuggestions] = useState<number[]>(
     () => getDismissedSuggestions()
   );
@@ -358,6 +370,78 @@ export default function StudentPage() {
       if (refreshTimer !== null) window.clearInterval(refreshTimer);
       window.removeEventListener("focus", loadStats);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let controller: AbortController | null = null;
+
+    async function loadCurrentSchedule() {
+      const token = getStudentToken();
+      if (!token) return;
+      controller?.abort();
+      controller = new AbortController();
+
+      try {
+        const response = await fetch(`${API_URL}/api/schedule/current`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (response.status === 401 || response.status === 403) {
+          clearStudentToken();
+          window.location.replace("/student/login");
+          return;
+        }
+        const data: unknown = await response.json();
+        if (!response.ok) {
+          const message =
+            typeof data === "object" && data !== null &&
+            typeof (data as { message?: unknown }).message === "string"
+              ? (data as { message: string }).message
+              : "Не удалось загрузить текущее расписание.";
+          throw new Error(message);
+        }
+        if (
+          typeof data !== "object" || data === null ||
+          !Array.isArray((data as { lessons?: unknown }).lessons)
+        ) {
+          throw new Error("Сервер вернул неверный формат текущего расписания.");
+        }
+        const lessons = (data as { lessons: CurrentScheduleLesson[] }).lessons;
+        if (active) {
+          setCurrentSchedule(lessons.filter((lesson) =>
+            typeof lesson.id === "number" &&
+            Number.isSafeInteger(lesson.id) &&
+            typeof lesson.discipline === "string" &&
+            typeof lesson.startsAt === "string" &&
+            typeof lesson.endsAt === "string"
+          ));
+          setCurrentScheduleError("");
+        }
+      } catch (error) {
+        if (active && !(error instanceof DOMException && error.name === "AbortError")) {
+          setCurrentScheduleError(
+            error instanceof Error ? error.message : "Ошибка загрузки текущего расписания."
+          );
+        }
+      }
+    }
+
+    void loadCurrentSchedule();
+    const timer = window.setInterval(() => void loadCurrentSchedule(), 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void loadCurrentSchedule();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", loadCurrentSchedule);
+    return () => {
+      active = false;
+      controller?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", loadCurrentSchedule);
     };
   }, []);
 
@@ -568,6 +652,46 @@ export default function StudentPage() {
           <p role="status" className="mb-3 rounded-lg border border-[#E8CACA] bg-[#FBF1F1] p-3 text-sm text-[#A54D4D]">
             {suggestionsError}
           </p>
+        )}
+
+        {(currentSchedule.length > 0 || currentScheduleError) && (
+          <section aria-label="Текущее расписание" className="mb-4 rounded-xl border border-[#D8D2DD] bg-white p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-bold tracking-[0.14em] text-[#68636E]">ТЕКУЩЕЕ РАСПИСАНИЕ</p>
+                <h2 className="mt-1 text-[17px] font-bold text-[#37323B]">Занятия по расписанию</h2>
+              </div>
+              <span className="rounded-full bg-[#F3F0F4] px-3 py-1 text-[11px] font-semibold text-[#68636E]">
+                Обновление каждые 60 секунд
+              </span>
+            </div>
+            {currentScheduleError ? (
+              <p role="status" className="mt-3 text-sm text-[#A54D4D]">{currentScheduleError}</p>
+            ) : currentSchedule.length === 0 ? (
+              <p className="mt-3 text-sm text-[#68636E]">Сейчас нет занятий в ближайшем временном интервале.</p>
+            ) : (
+              <>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  {currentSchedule.map((lesson) => (
+                    <article key={lesson.id} className="rounded-lg border border-[#E5DFE9] bg-[#FCFBFD] p-3">
+                      <h3 className="text-[15px] font-bold text-[#37323B]">{lesson.discipline}</h3>
+                      <p className="mt-1 text-[12px] text-[#68636E]">Преподаватель: {lesson.teacherName || "Не указан"}</p>
+                      <p className="mt-1 text-[12px] text-[#68636E]">Аудитория: {lesson.classroom || "Не указана"}</p>
+                      <p className="mt-2 text-[12px] font-semibold text-[#8055A4]">
+                        {formatLessonDate(lesson.startsAt)} · {formatLessonTime(lesson.startsAt)}–{formatLessonTime(lesson.endsAt)}
+                      </p>
+                      <p className="mt-2 text-[11px] leading-4 text-[#817987]">
+                        Это запись расписания, а не ID активированного занятия. Для отметки нужен фактический Lesson.id.
+                      </p>
+                    </article>
+                  ))}
+                </div>
+                <p className="mt-3 rounded-lg bg-[#F8F4FA] p-3 text-[12px] leading-5 text-[#68636E]">
+                  Если преподаватель ещё не активировал пару, ожидаем начала занятия преподавателем. После планового начала фактическое занятие появится в списке доступных занятий, если оно активировано.
+                </p>
+              </>
+            )}
+          </section>
         )}
 
         {suggestions.filter((item) => !dismissedSuggestions.includes(item.canonicalScheduleId)).length > 0 && (
