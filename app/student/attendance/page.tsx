@@ -322,7 +322,11 @@ export default function StudentAttendancePage() {
             </div>
 
             <div className="min-w-0 overflow-hidden rounded-xl border border-[#D8D2DD] bg-[#F3F0F4] p-3">
-              <QrScanner key={qrScannerKey} onScan={handleQrScan} />
+              <QrScanner
+                key={qrScannerKey}
+                onScan={handleQrScan}
+                onRetry={() => setQrScannerKey((current) => current + 1)}
+              />
             </div>
 
             <p className="mt-3 text-[11px] leading-[17px] text-[#68636E]">
