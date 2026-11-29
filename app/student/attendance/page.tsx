@@ -98,10 +98,11 @@ export default function StudentAttendancePage() {
   const [deviceMessage, setDeviceMessage] = useState("Подтверждение устройства ещё не выполнено.");
   const [deviceRetryAllowed, setDeviceRetryAllowed] = useState(true);
   const [locationRetryAllowed, setLocationRetryAllowed] = useState(true);
-  const [registrationState, setRegistrationState] = useState<"idle" | "loading" | "success" | "error">("idle");
+  const [registrationState, setRegistrationState] = useState<"idle" | "loading" | "success" | "cancelled" | "error">("idle");
   const scanRequestInProgress = useRef(false);
   const locationRequestInProgress = useRef(false);
   const deviceRequestInProgress = useRef(false);
+  const registrationRequestInProgress = useRef(false);
   const [expectedLessonId] = useState<number | null>(() => {
     if (typeof window === "undefined") return null;
     const raw = new URLSearchParams(window.location.search).get("lessonId");
@@ -225,6 +226,9 @@ export default function StudentAttendancePage() {
   }
 
   async function registerDevice() {
+    if (registrationRequestInProgress.current || deviceRequestInProgress.current) return;
+
+    registrationRequestInProgress.current = true;
     setRegistrationState("loading");
     try {
       await registerStudentDevice();
@@ -232,8 +236,15 @@ export default function StudentAttendancePage() {
       setDeviceRetryAllowed(true);
       setDeviceMessage("Ключ устройства зарегистрирован. Теперь можно подтверждать отметки.");
     } catch (error) {
-      setRegistrationState("error");
-      setDeviceMessage(error instanceof Error ? error.message : "Не удалось зарегистрировать устройство.");
+      if (isWebAuthnCancellation(error)) {
+        setRegistrationState("cancelled");
+        setDeviceMessage("Регистрация устройства не завершена: системное окно закрыто или действие отменено. Можно повторить попытку.");
+      } else {
+        setRegistrationState("error");
+        setDeviceMessage(error instanceof Error ? error.message : "Не удалось зарегистрировать устройство.");
+      }
+    } finally {
+      registrationRequestInProgress.current = false;
     }
   }
 
@@ -384,17 +395,18 @@ export default function StudentAttendancePage() {
               <button
                 type="button"
                 onClick={registerDevice}
-                disabled={registrationState === "loading" || registrationState === "success"}
+                disabled={registrationState === "loading" || registrationState === "success" || deviceState === "loading"}
                 className="mt-3 min-h-10 w-full rounded-lg border border-[#D8D2DD] px-3 text-[12px] font-semibold text-[#51465A] disabled:opacity-60"
               >
                 {registrationState === "loading" ? "Регистрируем устройство…" :
-                 registrationState === "success" ? "Устройство зарегистрировано" : "Зарегистрировать устройство"}
+                 registrationState === "success" ? "Устройство зарегистрировано" :
+                 registrationState === "cancelled" || registrationState === "error" ? "Повторить регистрацию" : "Зарегистрировать устройство"}
               </button>
               {attendanceId !== null && (
                 <button
                   type="button"
                   onClick={confirmDevice}
-                  disabled={deviceState === "loading" || deviceState === "success" || !deviceRetryAllowed}
+                  disabled={deviceState === "loading" || deviceState === "success" || registrationState === "loading" || !deviceRetryAllowed}
                   className="mt-2 min-h-11 w-full rounded-lg bg-[#343238] px-3 text-[13px] font-semibold text-white disabled:opacity-60"
                 >
                   {deviceState === "loading" ? "Ожидаем подтверждение…" :
