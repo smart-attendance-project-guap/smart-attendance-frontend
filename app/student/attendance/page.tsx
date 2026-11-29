@@ -198,7 +198,7 @@ export default function StudentAttendancePage() {
   }
 
   async function confirmDevice() {
-    if (!attendanceId || deviceRequestInProgress.current || !deviceRetryAllowed) return;
+    if (!attendanceId || deviceRequestInProgress.current || registrationRequestInProgress.current || !deviceRetryAllowed) return;
 
     deviceRequestInProgress.current = true;
     setDeviceState("loading");
