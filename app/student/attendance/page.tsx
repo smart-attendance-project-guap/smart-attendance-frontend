@@ -4,6 +4,7 @@
 import { useCallback, useRef, useState } from "react";
 import Link from "next/link";
 import QrScanner from "./QrScanner";
+import { API_URL, getStudentToken } from "../_lib/auth";
 import { markAttendanceByQr } from "./markAttendance";
 import {
   canRetryAttendanceDeviceVerification,
@@ -95,6 +96,8 @@ export default function StudentAttendancePage() {
   const [qrScannerKey, setQrScannerKey] = useState(0);
   const [attendanceId, setAttendanceId] = useState<number | null>(null);
   const attendanceIdRef = useRef<number | null>(null);
+  const [attendanceStatus, setAttendanceStatus] = useState<"PENDING" | "PRESENT" | "LATE" | "REJECTED">("PENDING");
+  const [rejectionReason, setRejectionReason] = useState<string | null>(null);
   const [deviceState, setDeviceState] = useState<"idle" | "loading" | "success" | "cancelled" | "error">("idle");
   const [deviceMessage, setDeviceMessage] = useState("Подтверждение устройства ещё не выполнено.");
   const [deviceRetryAllowed, setDeviceRetryAllowed] = useState(true);
@@ -111,6 +114,83 @@ export default function StudentAttendancePage() {
     const parsed = Number(raw);
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
   });
+
+
+  useEffect(() => {
+    if (attendanceId === null || attendanceStatus !== "PENDING") return;
+
+    let active = true;
+    let requestInProgress = false;
+    let controller: AbortController | null = null;
+
+    async function refreshAttendanceStatus() {
+      if (!active || requestInProgress || document.visibilityState !== "visible") return;
+      const token = getStudentToken();
+      if (!token) return;
+
+      requestInProgress = true;
+      controller = new AbortController();
+      try {
+        const response = await fetch(`${API_URL}/api/attendance/history`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!response.ok) return;
+
+        const data: unknown = await response.json();
+        if (
+          typeof data !== "object" || data === null ||
+          !Array.isArray((data as { attendances?: unknown }).attendances)
+        ) return;
+
+        const attendance = (data as {
+          attendances: Array<{
+            id?: number;
+            status?: string;
+            rejectionReason?: string | null;
+          }>;
+        }).attendances.find((item) => item.id === attendanceId);
+
+        if (!active || !attendance) return;
+        if (
+          attendance.status === "PENDING" ||
+          attendance.status === "PRESENT" ||
+          attendance.status === "LATE" ||
+          attendance.status === "REJECTED"
+        ) {
+          setAttendanceStatus(attendance.status);
+          setRejectionReason(
+            attendance.status === "REJECTED" &&
+            typeof attendance.rejectionReason === "string"
+              ? attendance.rejectionReason
+              : null
+          );
+        }
+      } catch {
+        // Keep the last known status; the next scheduled refresh can retry.
+      } finally {
+        requestInProgress = false;
+        controller = null;
+      }
+    }
+
+    void refreshAttendanceStatus();
+    const timer = window.setInterval(() => void refreshAttendanceStatus(), 8000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void refreshAttendanceStatus();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", refreshAttendanceStatus);
+
+    return () => {
+      active = false;
+      controller?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", refreshAttendanceStatus);
+    };
+  }, [attendanceId, attendanceStatus]);
 
   async function runLocationCheck(id: number) {
     if (locationRequestInProgress.current) return;
@@ -167,6 +247,8 @@ export default function StudentAttendancePage() {
       // Keep the current attendance UI intact if the scanned QR is invalid.
       // Reset independent checks only after the backend confirms a different record.
       if (attendanceIdRef.current !== result.attendanceId) {
+        setAttendanceStatus("PENDING");
+        setRejectionReason(null);
         setDeviceState("idle");
         setDeviceMessage("Подтверждение устройства ещё не выполнено.");
         setDeviceRetryAllowed(true);
@@ -385,7 +467,13 @@ export default function StudentAttendancePage() {
                     {qrState === "loading"
                       ? "Отправка отметки"
                       : qrState === "pending"
-                      ? "Отметка ожидает проверки"
+                      ? attendanceStatus === "PRESENT"
+                        ? "Присутствие подтверждено"
+                        : attendanceStatus === "LATE"
+                        ? "Отмечено опоздание"
+                        : attendanceStatus === "REJECTED"
+                        ? "Отметка отклонена"
+                        : "Отметка ожидает проверки"
                       : qrState === "duplicate"
                       ? "Отметка уже существует"
                       : "Не удалось отправить отметку"}
@@ -393,8 +481,21 @@ export default function StudentAttendancePage() {
                 </div>
 
                 <p className="mt-2 break-words text-[12px] leading-5 [overflow-wrap:anywhere]">
-                  {qrMessage}
+                  {qrState === "pending"
+                    ? attendanceStatus === "PENDING"
+                      ? "Отметка ожидает решения преподавателя."
+                      : attendanceStatus === "PRESENT"
+                      ? "Преподаватель подтвердил присутствие."
+                      : attendanceStatus === "LATE"
+                      ? "Преподаватель подтвердил отметку как опоздание."
+                      : "Преподаватель отклонил отметку."
+                    : qrMessage}
                 </p>
+                {qrState === "pending" && attendanceStatus === "REJECTED" && rejectionReason && (
+                  <p className="mt-2 break-words text-[12px] leading-5">
+                    <span className="font-bold">Причина отказа: </span>{rejectionReason}
+                  </p>
+                )}
               </div>
             )}
 
