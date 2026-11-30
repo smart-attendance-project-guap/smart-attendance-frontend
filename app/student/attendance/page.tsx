@@ -122,6 +122,7 @@ export default function StudentAttendancePage() {
     let active = true;
     let requestInProgress = false;
     let controller: AbortController | null = null;
+    let timeoutId: number | null = null;
 
     async function refreshAttendanceStatus() {
       if (!active || requestInProgress || document.visibilityState !== "visible") return;
@@ -129,12 +130,17 @@ export default function StudentAttendancePage() {
       if (!token) return;
 
       requestInProgress = true;
-      controller = new AbortController();
+      const requestController = new AbortController();
+      controller = requestController;
+      timeoutId = window.setTimeout(() => {
+        requestController.abort();
+      }, 15_000);
+
       try {
         const response = await fetch(`${API_URL}/api/attendance/history`, {
           headers: { Authorization: `Bearer ${token}` },
           cache: "no-store",
-          signal: controller.signal,
+          signal: requestController.signal,
         });
         if (!response.ok) return;
 
@@ -170,8 +176,12 @@ export default function StudentAttendancePage() {
       } catch {
         // Keep the last known status; the next scheduled refresh can retry.
       } finally {
+        if (timeoutId !== null) {
+          window.clearTimeout(timeoutId);
+          timeoutId = null;
+        }
         requestInProgress = false;
-        controller = null;
+        if (controller === requestController) controller = null;
       }
     }
 
@@ -185,6 +195,10 @@ export default function StudentAttendancePage() {
 
     return () => {
       active = false;
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
       controller?.abort();
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
