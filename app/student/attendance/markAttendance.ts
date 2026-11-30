@@ -8,6 +8,7 @@ export type AttendanceQrPayload = {
 export type AttendanceMarkResult = {
   message: string;
   attendanceId: number;
+  alreadyMarked?: boolean;
 };
 
 export function parseAttendanceQr(qrValue: string): AttendanceQrPayload {
@@ -98,6 +99,30 @@ export async function markAttendanceByQr(
     (response.status === 400 &&
       backendMessage.toLowerCase().includes("attendance already marked"))
   ) {
+    const existingAttendance =
+      typeof data.attendance === "object" &&
+      data.attendance !== null &&
+      !Array.isArray(data.attendance)
+        ? (data.attendance as Record<string, unknown>)
+        : null;
+    const existingAttendanceId = existingAttendance?.id;
+
+    // A previous request may have created the mark even if its response
+    // was lost (for example, a network timeout). Recover only an active
+    // PENDING record returned by the backend; never infer success otherwise.
+    if (
+      existingAttendance?.status === "PENDING" &&
+      typeof existingAttendanceId === "number" &&
+      Number.isSafeInteger(existingAttendanceId) &&
+      existingAttendanceId > 0
+    ) {
+      return {
+        message: "Отметка уже существует и ожидает решения преподавателя.",
+        attendanceId: existingAttendanceId,
+        alreadyMarked: true,
+      };
+    }
+
     throw new Error("Посещение уже было отмечено.");
   }
 

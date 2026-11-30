@@ -1,17 +1,21 @@
 
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import QrScanner from "./QrScanner";
+import { API_URL, getStudentToken } from "../_lib/auth";
 import { markAttendanceByQr } from "./markAttendance";
 import {
+  canRetryAttendanceDeviceVerification,
+  isWebAuthnCancellation,
+  LocationVerificationError,
   registerStudentDevice,
   verifyAttendanceDevice,
   verifyAttendanceLocation,
 } from "./deviceChecks";
 
-type LocationState = "idle" | "loading" | "success" | "error";
+type LocationState = "idle" | "locating" | "sending" | "success" | "error";
 
 type QrState = "idle" | "loading" | "pending" | "duplicate" | "error";
 
@@ -91,10 +95,18 @@ export default function StudentAttendancePage() {
   const [qrMessage, setQrMessage] = useState("");
   const [qrScannerKey, setQrScannerKey] = useState(0);
   const [attendanceId, setAttendanceId] = useState<number | null>(null);
-  const [deviceState, setDeviceState] = useState<"idle" | "loading" | "success" | "error">("idle");
-  const [deviceMessage, setDeviceMessage] = useState("Устройство ещё не подтверждено.");
-  const [registrationState, setRegistrationState] = useState<"idle" | "loading" | "success" | "error">("idle");
+  const attendanceIdRef = useRef<number | null>(null);
+  const [attendanceStatus, setAttendanceStatus] = useState<"PENDING" | "PRESENT" | "LATE" | "REJECTED">("PENDING");
+  const [rejectionReason, setRejectionReason] = useState<string | null>(null);
+  const [deviceState, setDeviceState] = useState<"idle" | "loading" | "success" | "cancelled" | "error">("idle");
+  const [deviceMessage, setDeviceMessage] = useState("Подтверждение устройства ещё не выполнено.");
+  const [deviceRetryAllowed, setDeviceRetryAllowed] = useState(true);
+  const [locationRetryAllowed, setLocationRetryAllowed] = useState(true);
+  const [registrationState, setRegistrationState] = useState<"idle" | "loading" | "success" | "cancelled" | "error">("idle");
   const scanRequestInProgress = useRef(false);
+  const locationRequestInProgress = useRef(false);
+  const deviceRequestInProgress = useRef(false);
+  const registrationRequestInProgress = useRef(false);
   const [expectedLessonId] = useState<number | null>(() => {
     if (typeof window === "undefined") return null;
     const raw = new URLSearchParams(window.location.search).get("lessonId");
@@ -103,34 +115,171 @@ export default function StudentAttendancePage() {
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
   });
 
+
+  useEffect(() => {
+    if (attendanceId === null || attendanceStatus !== "PENDING") return;
+
+    let active = true;
+    let requestInProgress = false;
+    let controller: AbortController | null = null;
+    let timeoutId: number | null = null;
+
+    async function refreshAttendanceStatus() {
+      if (!active || requestInProgress || document.visibilityState !== "visible") return;
+      const token = getStudentToken();
+      if (!token) return;
+
+      requestInProgress = true;
+      const requestController = new AbortController();
+      controller = requestController;
+      timeoutId = window.setTimeout(() => {
+        requestController.abort();
+      }, 15_000);
+
+      try {
+        const response = await fetch(`${API_URL}/api/attendance/history`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+          signal: requestController.signal,
+        });
+        if (!response.ok) return;
+
+        const data: unknown = await response.json();
+        if (
+          typeof data !== "object" || data === null ||
+          !Array.isArray((data as { attendances?: unknown }).attendances)
+        ) return;
+
+        const attendance = (data as {
+          attendances: Array<{
+            id?: number;
+            status?: string;
+            reviewed?: boolean;
+            rejectionReason?: string | null;
+          }>;
+        }).attendances.find((item) => item.id === attendanceId);
+
+        if (!active || !attendance || attendance.reviewed !== true) return;
+        if (
+          attendance.status === "PRESENT" ||
+          attendance.status === "LATE" ||
+          attendance.status === "REJECTED"
+        ) {
+          setAttendanceStatus(attendance.status);
+          setRejectionReason(
+            attendance.status === "REJECTED" &&
+            typeof attendance.rejectionReason === "string"
+              ? attendance.rejectionReason
+              : null
+          );
+        }
+      } catch {
+        // Keep the last known status; the next scheduled refresh can retry.
+      } finally {
+        if (timeoutId !== null) {
+          window.clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+        requestInProgress = false;
+        if (controller === requestController) controller = null;
+      }
+    }
+
+    void refreshAttendanceStatus();
+    const timer = window.setInterval(() => void refreshAttendanceStatus(), 8000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void refreshAttendanceStatus();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", refreshAttendanceStatus);
+
+    return () => {
+      active = false;
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      controller?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", refreshAttendanceStatus);
+    };
+  }, [attendanceId, attendanceStatus]);
+
+  async function runLocationCheck(id: number) {
+    if (locationRequestInProgress.current) return;
+
+    locationRequestInProgress.current = true;
+    setLocationState("locating");
+    setLocationMessage(
+      "Определяем местоположение. Разреши доступ в браузере и дождись результата."
+    );
+
+    try {
+      await verifyAttendanceLocation(id, (stage) => {
+        if (stage === "locating") {
+          setLocationState("locating");
+          setLocationMessage(
+            "Определяем местоположение. Разреши доступ в браузере и дождись результата."
+          );
+        } else {
+          setLocationState("sending");
+          setLocationMessage(
+            "Координаты получены. Отправляем их и ожидаем результат проверки сервера."
+          );
+        }
+      });
+      setLocationState("success");
+      setLocationRetryAllowed(false);
+      setLocationMessage("Геолокация подтверждена сервером для этой отметки.");
+    } catch (error) {
+      setLocationState("error");
+      if (error instanceof LocationVerificationError) {
+        setLocationRetryAllowed(error.retryable);
+        setLocationMessage(error.message);
+      } else {
+        setLocationRetryAllowed(true);
+        setLocationMessage(
+          error instanceof Error ? error.message : "Не удалось проверить геолокацию."
+        );
+      }
+    } finally {
+      locationRequestInProgress.current = false;
+    }
+  }
+
   const handleQrScan = useCallback(async (value: string) => {
     if (scanRequestInProgress.current) return;
 
     scanRequestInProgress.current = true;
-    setAttendanceId(null);
-    setDeviceState("idle");
-    setDeviceMessage("Устройство ещё не подтверждено.");
-    setLocationState("idle");
-    setLocationMessage("Местоположение ещё не запрашивалось.");
     setQrState("loading");
     setQrMessage("Проверяем QR-код и отправляем отметку…");
 
     try {
       const result = await markAttendanceByQr(value, expectedLessonId ?? undefined);
+
+      // Keep the current attendance UI intact if the scanned QR is invalid.
+      // Reset independent checks only after the backend confirms a different record.
+      if (attendanceIdRef.current !== result.attendanceId) {
+        setAttendanceStatus("PENDING");
+        setRejectionReason(null);
+        setDeviceState("idle");
+        setDeviceMessage("Подтверждение устройства ещё не выполнено.");
+        setDeviceRetryAllowed(true);
+        setLocationState("idle");
+        setLocationRetryAllowed(true);
+        setLocationMessage("Местоположение ещё не запрашивалось.");
+      }
+
+      attendanceIdRef.current = result.attendanceId;
       setAttendanceId(result.attendanceId);
       setQrState("pending");
-      setQrMessage(result.message);
-
-      setLocationState("loading");
-      setLocationMessage("Получаем координаты и отправляем их для этой отметки…");
-      try {
-        await verifyAttendanceLocation(result.attendanceId);
-        setLocationState("success");
-        setLocationMessage("Геолокация подтверждена сервером для этой отметки.");
-      } catch (locationError) {
-        setLocationState("error");
-        setLocationMessage(locationError instanceof Error ? locationError.message : "Не удалось проверить геолокацию.");
-      }
+      setQrMessage(
+        result.alreadyMarked
+          ? "Отметка уже существует. Ожидает решения преподавателя."
+          : "Отметка отправлена. Ожидает решения преподавателя"
+      );
+      await runLocationCheck(result.attendanceId);
     } catch (error: unknown) {
       const message =
         error instanceof Error
@@ -151,52 +300,65 @@ export default function StudentAttendancePage() {
   }, [expectedLessonId]);
 
   async function requestLocation() {
-    if (!attendanceId) {
-      setLocationState("error");
-      setLocationMessage("Сначала отсканируй QR-код, чтобы создать отметку.");
-      return;
-    }
-    setLocationState("loading");
-    setLocationMessage("Получаем координаты и отправляем их для этой отметки…");
-    try {
-      await verifyAttendanceLocation(attendanceId);
-      setLocationState("success");
-      setLocationMessage("Геолокация подтверждена сервером для этой отметки.");
-    } catch (error) {
-      setLocationState("error");
-      setLocationMessage(error instanceof Error ? error.message : "Не удалось проверить геолокацию.");
-    }
+    if (!attendanceId || !locationRetryAllowed) return;
+    await runLocationCheck(attendanceId);
   }
 
   async function confirmDevice() {
-    if (!attendanceId) return;
+    if (!attendanceId || deviceRequestInProgress.current || registrationRequestInProgress.current || !deviceRetryAllowed) return;
+
+    deviceRequestInProgress.current = true;
     setDeviceState("loading");
-    setDeviceMessage("Подтверди личность в системном окне устройства…");
+    setDeviceMessage("Ожидаем системное подтверждение на устройстве…");
     try {
       await verifyAttendanceDevice(attendanceId);
       setDeviceState("success");
-      setDeviceMessage("Устройство подтверждено. Отметка остаётся PENDING до решения преподавателя.");
+      setDeviceRetryAllowed(false);
+      setDeviceMessage("Подтверждение устройства пройдено. Отметка остаётся на рассмотрении преподавателя.");
     } catch (error) {
-      setDeviceState("error");
-      setDeviceMessage(error instanceof Error ? error.message : "Не удалось подтвердить устройство.");
+      if (isWebAuthnCancellation(error)) {
+        setDeviceState("cancelled");
+        setDeviceRetryAllowed(true);
+        setDeviceMessage(
+          "Подтверждение не завершено: системное окно закрыто или действие отменено. Отметка сохранена. Можно повторить подтверждение."
+        );
+      } else {
+        setDeviceState("error");
+        setDeviceRetryAllowed(canRetryAttendanceDeviceVerification(error));
+        setDeviceMessage(error instanceof Error ? error.message : "Не удалось подтвердить устройство.");
+      }
+    } finally {
+      deviceRequestInProgress.current = false;
     }
   }
 
   async function registerDevice() {
+    if (registrationRequestInProgress.current || deviceRequestInProgress.current) return;
+
+    registrationRequestInProgress.current = true;
     setRegistrationState("loading");
     try {
       await registerStudentDevice();
       setRegistrationState("success");
+      setDeviceRetryAllowed(true);
       setDeviceMessage("Ключ устройства зарегистрирован. Теперь можно подтверждать отметки.");
     } catch (error) {
-      setRegistrationState("error");
-      setDeviceMessage(error instanceof Error ? error.message : "Не удалось зарегистрировать устройство.");
+      if (isWebAuthnCancellation(error)) {
+        setRegistrationState("cancelled");
+        setDeviceMessage("Регистрация устройства не завершена: системное окно закрыто или действие отменено. Можно повторить попытку.");
+      } else {
+        setRegistrationState("error");
+        setDeviceMessage(error instanceof Error ? error.message : "Не удалось зарегистрировать устройство.");
+      }
+    } finally {
+      registrationRequestInProgress.current = false;
     }
   }
 
     const locationStatusStyles = {
     idle: "border-[#D8D2DD] bg-[#F8F6F9] text-[#68636E]",
-    loading: "border-[#D8C5E8] bg-[#F3ECF8] text-[#8055A4]",
+    locating: "border-[#D8C5E8] bg-[#F3ECF8] text-[#8055A4]",
+    sending: "border-[#D8C5E8] bg-[#F3ECF8] text-[#8055A4]",
     success: "border-[#C9DCCF] bg-[#F0F7F1] text-[#39734A]",
     error: "border-[#E8CACA] bg-[#FBF1F1] text-[#A54D4D]",
   };
@@ -278,7 +440,11 @@ export default function StudentAttendancePage() {
             </div>
 
             <div className="min-w-0 overflow-hidden rounded-xl border border-[#D8D2DD] bg-[#F3F0F4] p-3">
-              <QrScanner key={qrScannerKey} onScan={handleQrScan} />
+              <QrScanner
+                key={qrScannerKey}
+                onScan={handleQrScan}
+                onRetry={() => setQrScannerKey((current) => current + 1)}
+              />
             </div>
 
             <p className="mt-3 text-[11px] leading-[17px] text-[#68636E]">
@@ -290,7 +456,8 @@ export default function StudentAttendancePage() {
               <div
                 role="status"
                 aria-live="polite"
-                className={`mt-3 rounded-xl border p-3.5 ${
+                aria-atomic="true"
+                className={`mt-3 min-w-0 rounded-xl border p-3.5 ${
                   qrState === "pending"
                     ? "border-[#D8C5E8] bg-[#F3ECF8] text-[#8055A4]"
                     : qrState === "error"
@@ -314,16 +481,35 @@ export default function StudentAttendancePage() {
                     {qrState === "loading"
                       ? "Отправка отметки"
                       : qrState === "pending"
-                      ? "Отметка ожидает проверки"
+                      ? attendanceStatus === "PRESENT"
+                        ? "Присутствие подтверждено"
+                        : attendanceStatus === "LATE"
+                        ? "Отмечено опоздание"
+                        : attendanceStatus === "REJECTED"
+                        ? "Отметка отклонена"
+                        : "Отметка ожидает проверки"
                       : qrState === "duplicate"
                       ? "Отметка уже существует"
                       : "Не удалось отправить отметку"}
                   </p>
                 </div>
 
-                <p className="mt-2 text-[12px] leading-5">
-                  {qrMessage}
+                <p className="mt-2 break-words text-[12px] leading-5 [overflow-wrap:anywhere]">
+                  {qrState === "pending"
+                    ? attendanceStatus === "PENDING"
+                      ? "Отметка ожидает решения преподавателя."
+                      : attendanceStatus === "PRESENT"
+                      ? "Преподаватель подтвердил присутствие."
+                      : attendanceStatus === "LATE"
+                      ? "Преподаватель подтвердил отметку как опоздание."
+                      : "Преподаватель отклонил отметку."
+                    : qrMessage}
                 </p>
+                {qrState === "pending" && attendanceStatus === "REJECTED" && rejectionReason && (
+                  <p className="mt-2 break-words text-[12px] leading-5">
+                    <span className="font-bold">Причина отказа: </span>{rejectionReason}
+                  </p>
+                )}
               </div>
             )}
 
@@ -335,24 +521,32 @@ export default function StudentAttendancePage() {
               <button
                 type="button"
                 onClick={registerDevice}
-                disabled={registrationState === "loading" || registrationState === "success"}
+                disabled={registrationState === "loading" || registrationState === "success" || deviceState === "loading"}
                 className="mt-3 min-h-10 w-full rounded-lg border border-[#D8D2DD] px-3 text-[12px] font-semibold text-[#51465A] disabled:opacity-60"
               >
                 {registrationState === "loading" ? "Регистрируем устройство…" :
-                 registrationState === "success" ? "Устройство зарегистрировано" : "Зарегистрировать устройство"}
+                 registrationState === "success" ? "Устройство зарегистрировано" :
+                 registrationState === "cancelled" || registrationState === "error" ? "Повторить регистрацию" : "Зарегистрировать устройство"}
               </button>
               {attendanceId !== null && (
                 <button
                   type="button"
                   onClick={confirmDevice}
-                  disabled={deviceState === "loading" || deviceState === "success"}
+                  disabled={deviceState === "loading" || deviceState === "success" || registrationState === "loading" || !deviceRetryAllowed}
                   className="mt-2 min-h-11 w-full rounded-lg bg-[#343238] px-3 text-[13px] font-semibold text-white disabled:opacity-60"
                 >
                   {deviceState === "loading" ? "Ожидаем подтверждение…" :
-                   deviceState === "success" ? "Устройство подтверждено" : "Подтвердить посещение"}
+                   deviceState === "success" ? "Устройство подтверждено" :
+                   deviceState === "cancelled" || deviceState === "error" ? "Повторить подтверждение" : "Подтвердить посещение"}
                 </button>
               )}
-              <p role="status" aria-live="polite" className="mt-2 text-[11px] leading-[17px] text-[#68636E]">
+              <p role="status" aria-live="polite" aria-atomic="true" className="mt-2 break-words text-[11px] leading-[17px] text-[#68636E]">
+                <span className="mr-1 font-semibold">
+                  {deviceState === "idle" ? "Не пройдено." :
+                   deviceState === "loading" ? "Выполняется." :
+                   deviceState === "success" ? "Пройдено." :
+                   deviceState === "cancelled" ? "Отменено." : "Ошибка."}
+                </span>
                 {deviceMessage}
               </p>
             </div>
@@ -394,17 +588,19 @@ export default function StudentAttendancePage() {
                 Проверку допустимой зоны выполняет сервер.
               </p>
 
-              {attendanceId !== null && locationState !== "success" && (
+              {attendanceId !== null && locationState !== "success" && locationRetryAllowed && (
                 <button
                   type="button"
                   onClick={requestLocation}
-                  disabled={locationState === "loading"}
+                  disabled={locationState === "locating" || locationState === "sending"}
                   className="mt-4 inline-flex min-h-11 w-full max-w-[290px] items-center justify-center gap-3 rounded-lg bg-[#343238] px-4 py-2.5 text-[13px] font-semibold text-white transition hover:bg-[#29272D] disabled:cursor-wait disabled:opacity-60"
                 >
-                  {locationState === "loading" ? (
+                  {locationState === "locating" || locationState === "sending" ? (
                     <>
-                      <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
-                      Определяем местоположение…
+                      <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+                      <span className="min-w-0 break-words">
+                        {locationState === "locating" ? "Определяем местоположение…" : "Отправляем координаты…"}
+                      </span>
                     </>
                   ) : locationState === "error" ? (
                     <>
@@ -423,7 +619,7 @@ export default function StudentAttendancePage() {
               {locationState === "success" && (
                 <span className="mt-4 inline-flex min-h-11 w-full max-w-[290px] items-center justify-center gap-2 rounded-lg border border-[#C9DCCF] bg-[#F0F7F1] px-4 text-[13px] font-semibold text-[#39734A]">
                   <Icon type="check" size={18} />
-                  Координаты получены
+                  Геолокация подтверждена
                 </span>
               )}
             </div>
@@ -431,15 +627,21 @@ export default function StudentAttendancePage() {
             <div
               role="status"
               aria-live="polite"
-              className={`mt-3 rounded-lg border p-3 text-[11px] leading-[17px] ${locationStatusStyles[locationState]}`}
+              aria-atomic="true"
+              className={`mt-3 min-w-0 rounded-lg border p-3 text-[11px] leading-[17px] ${locationStatusStyles[locationState]}`}
             >
               {locationState === "error" && (
                 <span className="mr-2 inline-flex align-middle">
                   <Icon type="alert" size={15} />
                 </span>
               )}
-
-              {locationMessage}
+              <span className="mr-1 font-semibold">
+                {locationState === "idle" ? "Не начата." :
+                 locationState === "locating" ? "Определение местоположения." :
+                 locationState === "sending" ? "Ожидание ответа сервера." :
+                 locationState === "success" ? "Пройдена." : "Не пройдена."}
+              </span>
+              <span className="break-words [overflow-wrap:anywhere]">{locationMessage}</span>
             </div>
           </section>
         </div>

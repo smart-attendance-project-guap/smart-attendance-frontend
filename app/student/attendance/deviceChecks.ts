@@ -18,19 +18,77 @@ class ApiRequestError extends Error {
   }
 }
 
+export type LocationVerificationStage = "locating" | "sending";
+
+export class LocationVerificationError extends Error {
+  constructor(
+    message: string,
+    readonly retryable: boolean
+  ) {
+    super(message);
+    this.name = "LocationVerificationError";
+  }
+}
+
+export function isWebAuthnCancellation(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("name" in error)) return false;
+  return error.name === "NotAllowedError" || error.name === "AbortError";
+}
+
+export function canRetryAttendanceDeviceVerification(error: unknown): boolean {
+  if (error instanceof ApiRequestError) {
+    if (error.status === 401 || error.status === 403 || error.status === 410) return false;
+    if (
+      error.status === 409 &&
+      (error.code === "ATTENDANCE_NOT_PENDING" ||
+        error.code === "NO_REGISTERED_CREDENTIAL")
+    ) return false;
+  }
+  return true;
+}
+
 async function authorizedPost(path: string, body?: unknown) {
   const token = getStudentToken();
-  if (!token) throw new Error("Сеанс истёк. Войди в аккаунт заново.");
+  if (!token) {
+    throw new ApiRequestError(
+      "Сеанс истёк. Войди в аккаунт заново.",
+      401,
+      "SESSION_EXPIRED"
+    );
+  }
 
-  const response = await fetch(`${API_URL}${path}`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    cache: "no-store",
-  });
+  let response: Response;
+
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      throw new ApiRequestError(
+        "Сервер не ответил вовремя. Проверь подключение и попробуй ещё раз.",
+        503,
+        "REQUEST_TIMEOUT"
+      );
+    }
+
+    if (error instanceof TypeError) {
+      throw new ApiRequestError(
+        "Не удалось связаться с сервером. Проверь подключение и попробуй ещё раз.",
+        503,
+        "NETWORK_ERROR"
+      );
+    }
+
+    throw error;
+  }
 
   const data = await response.json().catch(() => ({}));
 
@@ -38,8 +96,34 @@ async function authorizedPost(path: string, body?: unknown) {
     const code = data?.code;
 
     if (response.status === 409 && code === "NO_REGISTERED_CREDENTIAL") {
-      throw new Error(
-        "На аккаунте ещё нет зарегистрированного ключа. Сначала зарегистрируй устройство."
+      throw new ApiRequestError(
+        "На аккаунте ещё нет зарегистрированного ключа. Сначала зарегистрируй устройство.",
+        response.status,
+        code
+      );
+    }
+
+    if (response.status === 409 && code === "ATTENDANCE_NOT_PENDING") {
+      throw new ApiRequestError(
+        "Эта отметка больше не ожидает подтверждения. Повторить проверку устройства нельзя.",
+        response.status,
+        code
+      );
+    }
+
+    if (response.status === 403 && code === "ACCESS_DENIED") {
+      throw new ApiRequestError(
+        "Проверка устройства недоступна для этой отметки или аккаунта.",
+        response.status,
+        code
+      );
+    }
+
+    if (response.status === 400 && code === "VERIFICATION_FAILED") {
+      throw new ApiRequestError(
+        "Системная проверка устройства не подтвердилась. Попробуй ещё раз.",
+        response.status,
+        code
       );
     }
 
@@ -52,7 +136,11 @@ async function authorizedPost(path: string, body?: unknown) {
     }
 
     if (response.status === 401) {
-      throw new Error("Сеанс истёк. Войди в аккаунт заново.");
+      throw new ApiRequestError(
+        "Сеанс истёк. Войди в аккаунт заново.",
+        response.status,
+        "UNAUTHORIZED"
+      );
     }
 
     throw new ApiRequestError(
@@ -142,8 +230,10 @@ export async function verifyAttendanceDevice(attendanceId: number) {
         (retryError.status === 410 ||
           retryError.code === "CHALLENGE_EXPIRED_OR_USED")
       ) {
-        throw new Error(
-          "Окно проверки устройства истекло. Отметка сохранена и остаётся на рассмотрении преподавателя."
+        throw new ApiRequestError(
+          "Окно проверки устройства истекло. Отметка сохранена и остаётся на рассмотрении преподавателя.",
+          410,
+          "CHALLENGE_EXPIRED_OR_USED"
         );
       }
 
@@ -159,7 +249,10 @@ export async function verifyAttendanceDevice(attendanceId: number) {
 function getCurrentPosition(): Promise<GeolocationPosition> {
   if (!navigator.geolocation) {
     return Promise.reject(
-      new Error("Браузер не поддерживает геолокацию.")
+      new LocationVerificationError(
+        "Этот браузер не поддерживает определение местоположения.",
+        false
+      )
     );
   }
 
@@ -169,18 +262,30 @@ function getCurrentPosition(): Promise<GeolocationPosition> {
       (error) => {
         if (error.code === error.PERMISSION_DENIED) {
           reject(
-            new Error(
-              "Доступ к геолокации запрещён. Разреши его в настройках браузера."
+            new LocationVerificationError(
+              "Доступ к местоположению запрещён. Разреши его в настройках браузера и повтори попытку.",
+              true
             )
           );
         } else if (error.code === error.TIMEOUT) {
           reject(
-            new Error("Не удалось определить местоположение вовремя.")
+            new LocationVerificationError(
+              "Время ожидания определения местоположения истекло. Попробуй ещё раз.",
+              true
+            )
+          );
+        } else if (error.code === error.POSITION_UNAVAILABLE) {
+          reject(
+            new LocationVerificationError(
+              "Устройство не смогло определить местоположение. Проверь настройки геолокации и попробуй ещё раз.",
+              true
+            )
           );
         } else {
           reject(
-            new Error(
-              "Местоположение недоступно. Проверь настройки устройства."
+            new LocationVerificationError(
+              "Не удалось определить местоположение. Попробуй ещё раз.",
+              true
             )
           );
         }
@@ -194,32 +299,109 @@ function getCurrentPosition(): Promise<GeolocationPosition> {
   });
 }
 
-export async function verifyAttendanceLocation(attendanceId: number) {
-  const position = await getCurrentPosition();
+function mapLocationApiError(error: unknown): LocationVerificationError {
+  if (!(error instanceof ApiRequestError)) {
+    if (error instanceof TypeError) {
+      return new LocationVerificationError(
+        "Не удалось связаться с сервером. Проверь подключение и попробуй ещё раз.",
+        true
+      );
+    }
+
+    return new LocationVerificationError(
+      error instanceof Error ? error.message : "Не удалось проверить геолокацию.",
+      false
+    );
+  }
+
+  const known: Record<string, { message: string; retryable: boolean }> = {
+    LOCATION_CAPTURE_TIME_OUTSIDE_WINDOW: {
+      message: "Координаты получены вне допустимого времени проверки. Повтори запрос, пока окно проверки ещё открыто.",
+      retryable: true,
+    },
+    LOCATION_WINDOW_EXPIRED: {
+      message: "Время проверки геолокации истекло. Повторить её уже нельзя.",
+      retryable: false,
+    },
+    LOCATION_ACCURACY_TOO_LOW: {
+      message: "Точность геолокации недостаточна. Попробуй ещё раз на открытом месте.",
+      retryable: true,
+    },
+    LOCATION_OUTSIDE_RADIUS: {
+      message: "Ты находишься за пределами допустимой зоны аудитории.",
+      retryable: true,
+    },
+    ATTENDANCE_NOT_PENDING: {
+      message: "Отметка больше не ожидает проверок. Повторить геолокацию нельзя.",
+      retryable: false,
+    },
+  };
+
+  if (error.code && known[error.code]) {
+    const item = known[error.code];
+    return new LocationVerificationError(item.message, item.retryable);
+  }
+
+  if (error.status === 401 || error.status === 403 || error.status === 410) {
+    return new LocationVerificationError(
+      error.message || "Проверка геолокации больше недоступна для этой отметки.",
+      false
+    );
+  }
+
+  if (error.status >= 500) {
+    return new LocationVerificationError(
+      "Сервер временно не смог проверить геолокацию. Попробуй ещё раз.",
+      true
+    );
+  }
+
+  return new LocationVerificationError(
+    error.message || "Сервер отклонил проверку геолокации.",
+    error.status < 400 || error.status >= 500
+  );
+}
+
+export async function verifyAttendanceLocation(
+  attendanceId: number,
+  onStage?: (stage: LocationVerificationStage) => void
+) {
+  onStage?.("locating");
+
+  let position: GeolocationPosition;
+  try {
+    position = await getCurrentPosition();
+  } catch (error) {
+    if (error instanceof LocationVerificationError) throw error;
+    throw new LocationVerificationError(
+      "Не удалось определить местоположение. Попробуй ещё раз.",
+      true
+    );
+  }
+
+  onStage?.("sending");
   const capturedAt = new Date().toISOString();
 
-  const result = await authorizedPost(
-    `/api/attendance/${attendanceId}/location`,
-    {
-      latitude: position.coords.latitude,
-      longitude: position.coords.longitude,
-      accuracyMeters: position.coords.accuracy,
-      capturedAt,
-    }
-  );
+  let result: Record<string, unknown>;
+  try {
+    result = await authorizedPost(
+      `/api/attendance/${attendanceId}/location`,
+      {
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracyMeters: position.coords.accuracy,
+        capturedAt,
+      }
+    ) as Record<string, unknown>;
+  } catch (error) {
+    throw mapLocationApiError(error);
+  }
 
   if (result?.locationChecked !== true) {
-    const reasons: Record<string, string> = {
-      LOCATION_CAPTURE_TIME_OUTSIDE_WINDOW:
-        "Координаты получены вне допустимого времени проверки.",
-      LOCATION_ACCURACY_TOO_LOW:
-        "Точность геолокации недостаточна. Попробуй ещё раз на открытом месте.",
-      LOCATION_OUTSIDE_RADIUS:
-        "Ты находишься за пределами допустимой зоны аудитории.",
-    };
-
-    throw new Error(
-      reasons[result?.reason] || "Backend не подтвердил геолокацию."
+    const reason = typeof result?.reason === "string" ? result.reason : "";
+    const mapped = mapLocationApiError(
+      new ApiRequestError("Backend не подтвердил геолокацию.", 422, reason)
     );
+    throw mapped;
   }
 }

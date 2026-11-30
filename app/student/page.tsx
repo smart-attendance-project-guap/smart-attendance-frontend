@@ -39,6 +39,16 @@ type LessonSuggestion = {
   groups: Group[];
 };
 
+// id in /schedule/current is ScheduleEntry.id, not Lesson.id.
+type CurrentScheduleLesson = {
+  id: number;
+  discipline: string;
+  classroom: string;
+  teacherName: string;
+  startsAt: string;
+  endsAt: string;
+};
+
 type AvailableLesson = {
   id: number;
   discipline: string;
@@ -203,8 +213,12 @@ export default function StudentPage() {
   const [groupName, setGroupName] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [statsRefreshError, setStatsRefreshError] = useState("");
   const [suggestions, setSuggestions] = useState<LessonSuggestion[]>([]);
   const [suggestionsError, setSuggestionsError] = useState("");
+  const [currentSchedule, setCurrentSchedule] = useState<CurrentScheduleLesson[]>([]);
+  const [currentScheduleLoading, setCurrentScheduleLoading] = useState(true);
+  const [currentScheduleError, setCurrentScheduleError] = useState("");
   const [dismissedSuggestions, setDismissedSuggestions] = useState<number[]>(
     () => getDismissedSuggestions()
   );
@@ -214,56 +228,32 @@ export default function StudentPage() {
   const [availableLessonsError, setAvailableLessonsError] = useState("");
 
   useEffect(() => {
-    const controller = new AbortController();
+    let active = true;
+    let authorized = false;
+    let hasLoadedStats = false;
+    let statsRequestInProgress = false;
+    let statsController: AbortController | null = null;
+    const authController = new AbortController();
+    let refreshTimer: number | null = null;
 
-    async function loadPage() {
+    async function loadStats() {
+      if (!active || !authorized || statsRequestInProgress) return;
+
+      const token = getStudentToken();
+      if (!token) {
+        clearStudentToken();
+        window.location.replace("/student/login");
+        return;
+      }
+
+      statsRequestInProgress = true;
+      const controller = new AbortController();
+      statsController = controller;
+      const timeout = window.setTimeout(() => controller.abort(), 15000);
+
       try {
-        const authorized = await verifyStudent(controller.signal);
-
-        if (!authorized) {
-          clearStudentToken();
-          window.location.replace("/student/login");
-          return;
-        }
-
-        const currentUser = getStudentUser();
-        setUser(currentUser);
-
-        if (currentUser?.groupId) {
-          try {
-            const groupsResponse = await fetch(
-              `${API_URL}/api/registration/groups`,
-              {
-                cache: "no-store",
-                signal: controller.signal,
-              }
-            );
-
-            if (groupsResponse.ok) {
-              const groupsData = await groupsResponse.json();
-              const groups: Group[] = groupsData.groups || [];
-              const studentGroup = groups.find(
-                (group) => group.id === currentUser.groupId
-              );
-
-              setGroupName(studentGroup?.name || "");
-            }
-          } catch (cause) {
-            if (
-              cause instanceof DOMException &&
-              cause.name === "AbortError"
-            ) {
-              return;
-            }
-          }
-        }
-
-        const token = getStudentToken();
-
         const response = await fetch(`${API_URL}/api/attendance/stats`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+          headers: { Authorization: `Bearer ${token}` },
           cache: "no-store",
           signal: controller.signal,
         });
@@ -278,41 +268,188 @@ export default function StudentPage() {
 
         if (!response.ok) {
           if (data.message === "Student is not assigned to a group") {
-            throw new Error(
-              "Ваш аккаунт пока не привязан к учебной группе."
-            );
+            throw new Error("Ваш аккаунт пока не привязан к учебной группе.");
           }
-
           throw new Error(
-            data.message ||
-              "Не удалось загрузить статистику. Попробуйте позже."
+            data.message || "Не удалось загрузить статистику. Попробуйте позже."
           );
         }
 
-        setStats(data);
-      } catch (cause) {
-        if (
-          cause instanceof DOMException &&
-          cause.name === "AbortError"
-        ) {
-          return;
-        }
+        if (!active || controller.signal.aborted) return;
 
-        setError(
-          cause instanceof Error
+        // The Backend stats endpoint is the source of truth for the official
+        // attendance percentage. History statuses are displayed separately.
+        if (!active || controller.signal.aborted) return;
+        hasLoadedStats = true;
+        setStats(data);
+        setError("");
+        setStatsRefreshError("");
+      } catch (cause) {
+        if (!active) return;
+        const message = controller.signal.aborted
+          ? "Не удалось обновить статистику вовремя. Показываем последние загруженные данные."
+          : cause instanceof Error
             ? cause.message
-            : "Не удалось загрузить статистику."
-        );
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false);
+            : "Не удалось обновить статистику.";
+        if (!hasLoadedStats) {
+          setError(message);
+        } else {
+          setStatsRefreshError(
+            controller.signal.aborted
+              ? message
+              : "Не удалось обновить статистику. Показываем последние загруженные данные."
+          );
         }
+      } finally {
+        window.clearTimeout(timeout);
+        if (statsController === controller) statsController = null;
+        statsRequestInProgress = false;
+        if (active) setLoading(false);
       }
     }
 
-    loadPage();
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") void loadStats();
+    }
 
-    return () => controller.abort();
+    async function loadPage() {
+      try {
+        const isAuthorized = await verifyStudent(authController.signal);
+        if (!active) return;
+
+        if (!isAuthorized) {
+          clearStudentToken();
+          window.location.replace("/student/login");
+          return;
+        }
+
+        authorized = true;
+        const currentUser = getStudentUser();
+        setUser(currentUser);
+
+        if (currentUser?.groupId) {
+          try {
+            const groupsResponse = await fetch(
+              `${API_URL}/api/registration/groups`,
+              { cache: "no-store" }
+            );
+
+            if (groupsResponse.ok) {
+              const groupsData = await groupsResponse.json();
+              const groups: Group[] = groupsData.groups || [];
+              const studentGroup = groups.find(
+                (group) => group.id === currentUser.groupId
+              );
+              if (active) setGroupName(studentGroup?.name || "");
+            }
+          } catch {
+            // Название группы не блокирует загрузку статистики.
+          }
+        }
+
+        if (!active) return;
+        await loadStats();
+
+        refreshTimer = window.setInterval(() => {
+          if (document.visibilityState === "visible") void loadStats();
+        }, 15000);
+        window.addEventListener("focus", loadStats);
+        document.addEventListener("visibilitychange", onVisibilityChange);
+      } catch (cause) {
+        if (!active) return;
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : "Не удалось загрузить данные личного кабинета."
+        );
+        setLoading(false);
+      }
+    }
+
+    void loadPage();
+
+    return () => {
+      active = false;
+      authController.abort();
+      statsController?.abort();
+      if (refreshTimer !== null) window.clearInterval(refreshTimer);
+      window.removeEventListener("focus", loadStats);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let controller: AbortController | null = null;
+
+    async function loadCurrentSchedule() {
+      const token = getStudentToken();
+      if (!token) return;
+      controller?.abort();
+      controller = new AbortController();
+
+      try {
+        const response = await fetch(`${API_URL}/api/schedule/current`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (response.status === 401 || response.status === 403) {
+          clearStudentToken();
+          window.location.replace("/student/login");
+          return;
+        }
+        const data: unknown = await response.json();
+        if (!response.ok) {
+          const message =
+            typeof data === "object" && data !== null &&
+            typeof (data as { message?: unknown }).message === "string"
+              ? (data as { message: string }).message
+              : "Не удалось загрузить текущее расписание.";
+          throw new Error(message);
+        }
+        if (
+          typeof data !== "object" || data === null ||
+          !Array.isArray((data as { lessons?: unknown }).lessons)
+        ) {
+          throw new Error("Сервер вернул неверный формат текущего расписания.");
+        }
+        const lessons = (data as { lessons: CurrentScheduleLesson[] }).lessons;
+        if (active) {
+          setCurrentSchedule(lessons.filter((lesson) =>
+            typeof lesson.id === "number" &&
+            Number.isSafeInteger(lesson.id) &&
+            typeof lesson.discipline === "string" &&
+            typeof lesson.startsAt === "string" &&
+            typeof lesson.endsAt === "string"
+          ));
+          setCurrentScheduleError("");
+        }
+      } catch (error) {
+        if (active && !(error instanceof DOMException && error.name === "AbortError")) {
+          setCurrentScheduleError(
+            error instanceof Error ? error.message : "Ошибка загрузки текущего расписания."
+          );
+        }
+      } finally {
+        if (active) setCurrentScheduleLoading(false);
+      }
+    }
+
+    void loadCurrentSchedule();
+    const timer = window.setInterval(() => void loadCurrentSchedule(), 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void loadCurrentSchedule();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", loadCurrentSchedule);
+    return () => {
+      active = false;
+      controller?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", loadCurrentSchedule);
+    };
   }, []);
 
   useEffect(() => {
@@ -429,6 +566,13 @@ export default function StudentPage() {
     ? `${user.firstName} ${user.lastName}`
     : "Студент";
 
+  // Both IDs are ScheduleEntry IDs; do not compare either with Lesson.id.
+  const visibleSuggestions = suggestions.filter(
+    (item) =>
+      !dismissedSuggestions.includes(item.canonicalScheduleId) &&
+      !currentSchedule.some((lesson) => lesson.id === item.scheduleEntryId)
+  );
+
   return (
     <main className="min-h-screen bg-[#F7F5F8] px-3 py-2 text-[#171717] sm:px-5 sm:py-3">
       <div className="mx-auto w-full max-w-[1500px] rounded-2xl border border-[#D8D2DD] bg-white p-4 shadow-[0_2px_12px_rgba(30,25,35,0.025)] sm:p-5 lg:p-6">
@@ -524,11 +668,53 @@ export default function StudentPage() {
           </p>
         )}
 
-        {suggestions.filter((item) => !dismissedSuggestions.includes(item.canonicalScheduleId)).length > 0 && (
+        {(currentScheduleLoading || currentSchedule.length > 0 || currentScheduleError) && (
+          <section aria-label="Текущее расписание" className="mb-4 rounded-xl border border-[#D8D2DD] bg-white p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-bold tracking-[0.14em] text-[#68636E]">ТЕКУЩЕЕ РАСПИСАНИЕ</p>
+                <h2 className="mt-1 text-[17px] font-bold text-[#37323B]">Занятия по расписанию</h2>
+              </div>
+              <span className="rounded-full bg-[#F3F0F4] px-3 py-1 text-[11px] font-semibold text-[#68636E]">
+                Обновление каждые 60 секунд
+              </span>
+            </div>
+            {currentScheduleLoading ? (
+              <p role="status" className="mt-3 text-sm text-[#68636E]">Загружаем текущее расписание…</p>
+            ) : currentScheduleError ? (
+              <p role="status" className="mt-3 text-sm text-[#A54D4D]">{currentScheduleError}</p>
+            ) : currentSchedule.length === 0 ? (
+              <p className="mt-3 text-sm text-[#68636E]">Сейчас нет занятий в ближайшем временном интервале.</p>
+            ) : (
+              <>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  {currentSchedule.map((lesson) => (
+                    <article key={lesson.id} className="rounded-lg border border-[#E5DFE9] bg-[#FCFBFD] p-3">
+                      <h3 className="text-[15px] font-bold text-[#37323B]">{lesson.discipline}</h3>
+                      <p className="mt-1 text-[12px] text-[#68636E]">Преподаватель: {lesson.teacherName || "Не указан"}</p>
+                      <p className="mt-1 text-[12px] text-[#68636E]">Аудитория: {lesson.classroom || "Не указана"}</p>
+                      <p className="mt-2 text-[12px] font-semibold text-[#8055A4]">
+                        {formatLessonDate(lesson.startsAt)} · {formatLessonTime(lesson.startsAt)}–{formatLessonTime(lesson.endsAt)}
+                      </p>
+                      <p className="mt-2 text-[11px] leading-4 text-[#817987]">
+                        Это запись расписания, а не ID активированного занятия. Для отметки нужен фактический Lesson.id.
+                      </p>
+                    </article>
+                  ))}
+                </div>
+                <p className="mt-3 rounded-lg bg-[#F8F4FA] p-3 text-[12px] leading-5 text-[#68636E]">
+                  Если преподаватель ещё не активировал пару, ожидаем начала занятия преподавателем. После планового начала фактическое занятие появится в списке доступных занятий, если оно активировано.
+                </p>
+              </>
+            )}
+          </section>
+        )}
+
+        {visibleSuggestions.length > 0 && (
           <section aria-label="Предложения занятий" className="mb-4 rounded-xl border border-[#D8C5E8] bg-[#F8F4FA] p-4 sm:p-5">
             <p className="text-[11px] font-bold tracking-[0.14em] text-[#8055A4]">СКОРО НАЧНУТСЯ</p>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              {suggestions.filter((item) => !dismissedSuggestions.includes(item.canonicalScheduleId)).map((item) => (
+              {visibleSuggestions.map((item) => (
                 <article key={item.canonicalScheduleId} className="relative rounded-lg border border-[#E2D5EC] bg-white p-3 pr-11">
                   <button type="button" onClick={() => dismissSuggestion(item.canonicalScheduleId)}
                     aria-label={`Скрыть предложение: ${item.discipline}`}
@@ -611,6 +797,11 @@ export default function StudentPage() {
               <p className="text-[13px] text-[#68636E] sm:text-[14px]">
                 Ваша статистика за всё время
               </p>
+              {statsRefreshError && (
+                <p role="status" aria-live="polite" className="w-full text-[12px] text-[#98702D] sm:text-[13px]">
+                  {statsRefreshError}
+                </p>
+              )}
 
               {stats && !loading && !error && (
                 <p className="text-[12px] font-medium text-[#68636E] sm:text-[13px]">
