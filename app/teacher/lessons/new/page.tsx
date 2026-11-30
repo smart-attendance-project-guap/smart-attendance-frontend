@@ -48,7 +48,7 @@ function Icon({
 }
 
 const fieldStyle =
-  "mt-2 min-h-[48px] w-full rounded-lg border border-[#D8D2DD] bg-[#FCFBFD] px-4 py-3 text-[14px] text-[#171717] outline-none transition placeholder:text-[#96909B] hover:border-[#BDA5CE] focus:border-[#A16FC5] focus:ring-2 focus:ring-[#E9DDF2] disabled:cursor-not-allowed disabled:bg-[#F0EDF2] disabled:text-[#96909B]";
+  "mt-2 min-h-[48px] w-full min-w-0 max-w-full rounded-lg border border-[#D8D2DD] bg-[#FCFBFD] px-4 py-3 text-base sm:text-[14px] text-[#171717] outline-none transition placeholder:text-[#96909B] hover:border-[#BDA5CE] focus:border-[#A16FC5] focus:ring-2 focus:ring-[#E9DDF2] disabled:cursor-not-allowed disabled:bg-[#F0EDF2] disabled:text-[#96909B]";
 
 const labelStyle =
   "block text-[14px] font-semibold text-[#343238]";
@@ -104,7 +104,7 @@ function FormField({
   children: React.ReactNode;
 }) {
   return (
-    <div>
+    <div className="min-w-0">
       <label htmlFor={id} className={labelStyle}>
         <span className="flex items-center gap-2">
           <span className="text-[#A16FC5]">{icon}</span>
@@ -317,7 +317,7 @@ export default function NewTeacherLessonPage() {
               </div>
             </div>
 
-            <fieldset disabled={pending || createdLessonId !== null} className="space-y-5">
+            <fieldset disabled={pending || createdLessonId !== null} className="min-w-0 space-y-5">
               <div className="grid gap-5 sm:grid-cols-2">
                 <FormField
                   id="discipline"
