@@ -291,8 +291,43 @@ function TelegramLinkCard() {
     const controller = new AbortController();
 
     async function initialize() {
+      const token = getStudentToken();
+      if (!token) {
+        clearStudentToken();
+        window.location.replace("/student/login");
+        return;
+      }
+
       try {
-        await loadStatus(controller.signal);
+        const response = await fetch(API_URL + "/api/telegram/link/status", {
+          headers: { Authorization: "Bearer " + token },
+          cache: "no-store",
+          signal: controller.signal,
+        });
+
+        if (response.status === 401 || response.status === 403) {
+          clearStudentToken();
+          window.location.replace("/student/login");
+          return;
+        }
+
+        const data = await readResponse(response);
+        if (!response.ok) {
+          throw new Error(getMessage(data, "Не удалось проверить привязку Telegram."));
+        }
+
+        if (
+          data.status !== "NOT_STARTED" &&
+          data.status !== "WAITING_BOT" &&
+          data.status !== "AWAITING_CONFIRMATION" &&
+          data.status !== "LINKED"
+        ) {
+          throw new Error("Сервер вернул неизвестный статус привязки Telegram.");
+        }
+
+        if (!active) return;
+        setStatus(data.status);
+        setExpiresAt(typeof data.expiresAt === "string" ? data.expiresAt : null);
       } catch (cause) {
         if (active && !(cause instanceof DOMException && cause.name === "AbortError")) {
           setError(cause instanceof Error ? cause.message : "Не удалось проверить Telegram.");
