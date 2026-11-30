@@ -148,13 +148,13 @@ export default function StudentAttendancePage() {
           attendances: Array<{
             id?: number;
             status?: string;
+            reviewed?: boolean;
             rejectionReason?: string | null;
           }>;
         }).attendances.find((item) => item.id === attendanceId);
 
-        if (!active || !attendance) return;
+        if (!active || !attendance || attendance.reviewed !== true) return;
         if (
-          attendance.status === "PENDING" ||
           attendance.status === "PRESENT" ||
           attendance.status === "LATE" ||
           attendance.status === "REJECTED"
