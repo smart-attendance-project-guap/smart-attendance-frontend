@@ -207,6 +207,331 @@ function ActionCard({
   );
 }
 
+
+type TelegramLinkState =
+  | "NOT_STARTED"
+  | "WAITING_BOT"
+  | "AWAITING_CONFIRMATION"
+  | "LINKED";
+
+function TelegramLinkCard() {
+  const [status, setStatus] = useState<TelegramLinkState>("NOT_STARTED");
+  const [statusLoading, setStatusLoading] = useState(true);
+  const [actionLoading, setActionLoading] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [expiresAt, setExpiresAt] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function readResponse(response: Response): Promise<Record<string, unknown>> {
+    const data: unknown = await response.json().catch(() => null);
+    if (typeof data === "object" && data !== null && !Array.isArray(data)) {
+      return data as Record<string, unknown>;
+    }
+    return {};
+  }
+
+  function getMessage(data: Record<string, unknown>, fallback: string) {
+    return typeof data.message === "string" && data.message.trim()
+      ? data.message
+      : fallback;
+  }
+
+  async function loadStatus(signal?: AbortSignal, explainExpiry = false) {
+    const token = getStudentToken();
+    if (!token) {
+      clearStudentToken();
+      window.location.replace("/student/login");
+      return;
+    }
+
+    const previousStatus = status;
+    const response = await fetch(API_URL + "/api/telegram/link/status", {
+      headers: { Authorization: "Bearer " + token },
+      cache: "no-store",
+      signal,
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      clearStudentToken();
+      window.location.replace("/student/login");
+      return;
+    }
+
+    const data = await readResponse(response);
+    if (!response.ok) {
+      throw new Error(getMessage(data, "Не удалось проверить привязку Telegram."));
+    }
+
+    const nextStatus = data.status;
+    if (
+      nextStatus !== "NOT_STARTED" &&
+      nextStatus !== "WAITING_BOT" &&
+      nextStatus !== "AWAITING_CONFIRMATION" &&
+      nextStatus !== "LINKED"
+    ) {
+      throw new Error("Сервер вернул неизвестный статус привязки Telegram.");
+    }
+
+    setStatus(nextStatus);
+    setExpiresAt(typeof data.expiresAt === "string" ? data.expiresAt : null);
+    if (nextStatus !== "WAITING_BOT") setLinkUrl("");
+
+    if (explainExpiry && previousStatus === "WAITING_BOT" && nextStatus === "NOT_STARTED") {
+      setNotice("Срок действия ссылки истёк. Получите новую ссылку для привязки.");
+    } else if (nextStatus === "AWAITING_CONFIRMATION") {
+      setNotice("Бот получил запрос. Подтвердите привязку на сайте.");
+    } else {
+      setNotice("");
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+
+    async function initialize() {
+      try {
+        await loadStatus(controller.signal);
+      } catch (cause) {
+        if (active && !(cause instanceof DOMException && cause.name === "AbortError")) {
+          setError(cause instanceof Error ? cause.message : "Не удалось проверить Telegram.");
+        }
+      } finally {
+        if (active) setStatusLoading(false);
+      }
+    }
+
+    void initialize();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, []);
+
+  async function handleStart() {
+    const token = getStudentToken();
+    if (!token) {
+      clearStudentToken();
+      window.location.replace("/student/login");
+      return;
+    }
+
+    setActionLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch(API_URL + "/api/telegram/link/start", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token },
+      });
+
+      if (response.status === 401 || response.status === 403) {
+        clearStudentToken();
+        window.location.replace("/student/login");
+        return;
+      }
+
+      const data = await readResponse(response);
+      if (!response.ok) {
+        if (response.status === 409) {
+          await loadStatus();
+          return;
+        }
+        throw new Error(getMessage(data, "Не удалось создать ссылку Telegram."));
+      }
+
+      if (typeof data.linkUrl !== "string" || !/^https:\/\/t\.me\//.test(data.linkUrl)) {
+        throw new Error("Сервер не вернул корректную ссылку Telegram.");
+      }
+
+      setLinkUrl(data.linkUrl);
+      setExpiresAt(typeof data.expiresAt === "string" ? data.expiresAt : null);
+      setStatus("WAITING_BOT");
+      setNotice("Откройте бота по ссылке и нажмите Start.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось создать ссылку Telegram.");
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  async function handleCheckStatus() {
+    setActionLoading(true);
+    setError("");
+    try {
+      await loadStatus(undefined, true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось проверить статус Telegram.");
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  async function handleConfirm() {
+    const token = getStudentToken();
+    if (!token) {
+      clearStudentToken();
+      window.location.replace("/student/login");
+      return;
+    }
+
+    setActionLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch(API_URL + "/api/telegram/link/confirm", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token },
+      });
+
+      if (response.status === 401 || response.status === 403) {
+        clearStudentToken();
+        window.location.replace("/student/login");
+        return;
+      }
+
+      const data = await readResponse(response);
+      if (!response.ok) {
+        if (response.status === 409) {
+          await loadStatus(undefined, true);
+          return;
+        }
+        throw new Error(getMessage(data, "Не удалось подтвердить привязку Telegram."));
+      }
+
+      if (data.status !== "LINKED") {
+        throw new Error("Backend не подтвердил завершение привязки Telegram.");
+      }
+
+      setStatus("LINKED");
+      setLinkUrl("");
+      setExpiresAt(null);
+      setNotice("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Не удалось подтвердить привязку Telegram.");
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  const expired = expiresAt !== null && Date.parse(expiresAt) <= Date.now();
+
+  return (
+    <section
+      aria-label="Уведомления в Telegram"
+      className="mb-4 rounded-xl border border-[#D8C5E8] bg-[#F8F4FA] p-4 sm:p-5"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#8055A4]">
+            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m21 3-7.2 18-3.8-7-7-3.8L21 3Z" />
+              <path d="M21 3 10 14" />
+            </svg>
+          </span>
+          <div>
+            <p className="text-[11px] font-bold tracking-[0.14em] text-[#8055A4]">УВЕДОМЛЕНИЯ</p>
+            <h2 className="mt-1 text-[17px] font-bold text-[#37323B]">Уведомления в Telegram</h2>
+            <p className="mt-1 max-w-2xl text-[13px] leading-5 text-[#68636E]">
+              Привяжите Telegram, чтобы получать уведомления от Smart Attendance.
+            </p>
+          </div>
+        </div>
+
+        {status === "LINKED" && (
+          <span className="rounded-full bg-[#E8F4EC] px-3 py-1.5 text-[12px] font-bold text-[#287A45]">
+            Telegram привязан
+          </span>
+        )}
+      </div>
+
+      {statusLoading ? (
+        <p role="status" className="mt-4 text-sm text-[#68636E]">Проверяем статус привязки…</p>
+      ) : (
+        <div className="mt-4">
+          {status === "LINKED" ? (
+            <p className="text-sm font-medium text-[#287A45]">Telegram успешно привязан к вашему аккаунту.</p>
+          ) : status === "AWAITING_CONFIRMATION" ? (
+            <>
+              <p className="text-sm text-[#68636E]">Бот найден. Подтвердите привязку, чтобы завершить подключение.</p>
+              <button
+                type="button"
+                onClick={handleConfirm}
+                disabled={actionLoading}
+                className="mt-3 inline-flex min-h-10 items-center justify-center rounded-lg bg-[#343238] px-4 py-2 text-[13px] font-semibold text-white transition hover:bg-[#29272D] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {actionLoading ? "Подтверждаем…" : "Подтвердить привязку"}
+              </button>
+              <button
+                type="button"
+                onClick={handleCheckStatus}
+                disabled={actionLoading}
+                className="ml-2 mt-3 inline-flex min-h-10 items-center justify-center rounded-lg border border-[#D8C5E8] bg-white px-4 py-2 text-[13px] font-semibold text-[#8055A4] disabled:opacity-60"
+              >
+                Проверить статус
+              </button>
+            </>
+          ) : status === "WAITING_BOT" ? (
+            <>
+              <p className="text-sm text-[#68636E]">
+                Откройте бота по ссылке и нажмите Start.
+                {expiresAt && !expired ? " Ссылка действует до " + new Date(expiresAt).toLocaleString("ru-RU") + "." : ""}
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {linkUrl && !expired ? (
+                  <a
+                    href={linkUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-10 items-center justify-center rounded-lg bg-[#343238] px-4 py-2 text-[13px] font-semibold text-white transition hover:bg-[#29272D]"
+                  >
+                    Открыть Telegram
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleStart}
+                    disabled={actionLoading}
+                    className="inline-flex min-h-10 items-center justify-center rounded-lg bg-[#343238] px-4 py-2 text-[13px] font-semibold text-white disabled:opacity-60"
+                  >
+                    {actionLoading ? "Создаём ссылку…" : "Получить новую ссылку"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleCheckStatus}
+                  disabled={actionLoading}
+                  className="inline-flex min-h-10 items-center justify-center rounded-lg border border-[#D8C5E8] bg-white px-4 py-2 text-[13px] font-semibold text-[#8055A4] disabled:opacity-60"
+                >
+                  Проверить статус
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-[#68636E]">
+                Telegram ещё не привязан. Начните привязку, затем откройте бота и нажмите Start.
+              </p>
+              <button
+                type="button"
+                onClick={handleStart}
+                disabled={actionLoading}
+                className="mt-3 inline-flex min-h-10 items-center justify-center rounded-lg bg-[#343238] px-4 py-2 text-[13px] font-semibold text-white transition hover:bg-[#29272D] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {actionLoading ? "Создаём ссылку…" : "Привязать Telegram"}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {notice && <p role="status" className="mt-3 text-[12px] font-medium text-[#8055A4]">{notice}</p>}
+      {error && <p role="alert" className="mt-3 rounded-lg border border-[#E8CACA] bg-white p-3 text-[12px] text-[#A54D4D]">{error}</p>}
+    </section>
+  );
+}
+
 export default function StudentPage() {
   const [stats, setStats] = useState<AttendanceStats | null>(null);
   const [user, setUser] = useState<StudentUser | null>(null);
@@ -661,6 +986,8 @@ export default function StudentPage() {
         </header>
 
         <div className="mb-4 h-px w-full bg-[#E5DFE9]" />
+
+        <TelegramLinkCard />
 
         {suggestionsError && (
           <p role="status" className="mb-3 rounded-lg border border-[#E8CACA] bg-[#FBF1F1] p-3 text-sm text-[#A54D4D]">
