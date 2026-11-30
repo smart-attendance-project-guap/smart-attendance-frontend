@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import QrScanner from "./QrScanner";
 import { API_URL, getStudentToken } from "../_lib/auth";
