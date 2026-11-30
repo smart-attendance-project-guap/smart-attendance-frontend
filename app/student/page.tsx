@@ -277,58 +277,11 @@ export default function StudentPage() {
 
         if (!active || controller.signal.aborted) return;
 
-        // /stats intentionally counts only finished lessons. The history endpoint
-        // also contains confirmed marks for lessons that are still in progress.
-        // Include those marks so the student dashboard agrees with attendance history.
-        let dashboardStats: AttendanceStats = data;
-        try {
-          const historyResponse = await fetch(`${API_URL}/api/attendance/history`, {
-            headers: { Authorization: `Bearer ${token}` },
-            cache: "no-store",
-            signal: controller.signal,
-          });
-
-          if (historyResponse.ok) {
-            const historyData: unknown = await historyResponse.json();
-            if (
-              typeof historyData === "object" &&
-              historyData !== null &&
-              Array.isArray((historyData as { attendances?: unknown }).attendances)
-            ) {
-              const attendances = (historyData as {
-                attendances: Array<{
-                  status?: string;
-                  lesson?: { finishedAt?: string | null };
-                }>;
-              }).attendances;
-              const activeConfirmedAttendances = attendances.filter(
-                (attendance) =>
-                  (attendance.status === "PRESENT" || attendance.status === "LATE") &&
-                  attendance.lesson?.finishedAt === null
-              ).length;
-              // /stats already includes confirmed marks for finished lessons.
-              // Add only confirmed marks for lessons that are not finished yet.
-              const attendedLessons =
-                data.attendedLessons + activeConfirmedAttendances;
-              const totalTrackedLessons =
-                data.totalLessons + activeConfirmedAttendances;
-
-              dashboardStats = {
-                ...data,
-                attendedLessons,
-                attendancePercentage: totalTrackedLessons > 0
-                  ? Number(((attendedLessons / totalTrackedLessons) * 100).toFixed(2))
-                  : 0,
-              };
-            }
-          }
-        } catch {
-          // Keep the stats endpoint result if history cannot be refreshed.
-        }
-
+        // The Backend stats endpoint is the source of truth for the official
+        // attendance percentage. History statuses are displayed separately.
         if (!active || controller.signal.aborted) return;
         hasLoadedStats = true;
-        setStats(dashboardStats);
+        setStats(data);
         setError("");
         setStatsRefreshError("");
       } catch (cause) {
@@ -613,6 +566,13 @@ export default function StudentPage() {
     ? `${user.firstName} ${user.lastName}`
     : "Студент";
 
+  // Both IDs are ScheduleEntry IDs; do not compare either with Lesson.id.
+  const visibleSuggestions = suggestions.filter(
+    (item) =>
+      !dismissedSuggestions.includes(item.canonicalScheduleId) &&
+      !currentSchedule.some((lesson) => lesson.id === item.scheduleEntryId)
+  );
+
   return (
     <main className="min-h-screen bg-[#F7F5F8] px-3 py-2 text-[#171717] sm:px-5 sm:py-3">
       <div className="mx-auto w-full max-w-[1500px] rounded-2xl border border-[#D8D2DD] bg-white p-4 shadow-[0_2px_12px_rgba(30,25,35,0.025)] sm:p-5 lg:p-6">
@@ -750,11 +710,11 @@ export default function StudentPage() {
           </section>
         )}
 
-        {suggestions.filter((item) => !dismissedSuggestions.includes(item.canonicalScheduleId)).length > 0 && (
+        {visibleSuggestions.length > 0 && (
           <section aria-label="Предложения занятий" className="mb-4 rounded-xl border border-[#D8C5E8] bg-[#F8F4FA] p-4 sm:p-5">
             <p className="text-[11px] font-bold tracking-[0.14em] text-[#8055A4]">СКОРО НАЧНУТСЯ</p>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              {suggestions.filter((item) => !dismissedSuggestions.includes(item.canonicalScheduleId)).map((item) => (
+              {visibleSuggestions.map((item) => (
                 <article key={item.canonicalScheduleId} className="relative rounded-lg border border-[#E2D5EC] bg-white p-3 pr-11">
                   <button type="button" onClick={() => dismissSuggestion(item.canonicalScheduleId)}
                     aria-label={`Скрыть предложение: ${item.discipline}`}
