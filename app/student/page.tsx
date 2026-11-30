@@ -223,6 +223,17 @@ function TelegramLinkCard() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const [currentTime, setCurrentTime] = useState<number | null>(null);
+
+  useEffect(() => {
+    const updateTime = () => setCurrentTime(Date.now());
+
+    updateTime();
+    const timer = window.setInterval(updateTime, 30_000);
+
+    return () => window.clearInterval(timer);
+  }, []);
+
   async function readResponse(response: Response): Promise<Record<string, unknown>> {
     const data: unknown = await response.json().catch(() => null);
     if (typeof data === "object" && data !== null && !Array.isArray(data)) {
@@ -450,7 +461,10 @@ function TelegramLinkCard() {
     }
   }
 
-  const expired = expiresAt !== null && Date.parse(expiresAt) <= Date.now();
+  const expired =
+    expiresAt !== null &&
+    currentTime !== null &&
+    Date.parse(expiresAt) <= currentTime;
 
   return (
     <section
